@@ -1,0 +1,17 @@
+# Databento data (licensed, GBs) and everything derived from it
+*.dbn
+*.dbn.zst
+*.csv
+calibration/
+
+# logs / outputs
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# secrets
+.env
