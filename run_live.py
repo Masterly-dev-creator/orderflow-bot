@@ -2,6 +2,13 @@
   python run_live.py --symbol MNQ --symbol MGC
   python run_live.py --symbol MNQ --gex      # + NQ/MNQ options GEX per MNQ bar
 
+  python run_live.py --symbol MNQ --gex --execute ftmo --account-size 100000 --news 07:30:3
+  python run_live.py --symbol MNQ --execute ibkr --account-size 25000 --ibkr-port 7497
+
+--execute: paper (default) only simulates. ftmo / ibkr route real orders
+through orderflow/live_exec.py with AccountGuard limits; the paper brackets
+keep running as a shadow. Use the FTMO Free Trial / IBKR paper account first.
+
 --gex: preloads the previous weekday's option definitions + statistics via
 Historical (cached .dbn, ~$0.28 the first time per day), then streams option
 definition/statistics/tbbo live with a 23h intraday replay so today's OI
@@ -9,6 +16,7 @@ definition/statistics/tbbo live with a 23h intraday replay so today's OI
 path has NOT been run against the gateway yet -- see adapters.py.
 """
 import argparse
+import os
 import threading
 from datetime import datetime, time, timedelta, timezone
 
@@ -19,6 +27,9 @@ from orderflow.core import CT, NS, FootprintBar
 from orderflow.gex import GexTracker
 from orderflow.hub import MarketDataHub
 from orderflow.options import OptionsEngine
+from orderflow.execution import BracketRequest, IBKRExecutor, MT5Executor
+from orderflow.guard import AccountGuard, GuardConfig
+from orderflow.live_exec import ExecutionWorker
 from orderflow.risk import DEFAULT_RISK_USD, RiskModel
 from orderflow.signals import stack_score
 from orderflow.trade import BracketManager, summarize
@@ -41,7 +52,19 @@ def main() -> None:
                     help="min |stack_score| to open a paper bracket (uncalibrated)")
     ap.add_argument("--slippage-ticks", type=int, default=1, help="paper fills: ticks against us")
     ap.add_argument("--commission", type=float, default=0.75, help="paper fills: $ per contract per side")
+    ap.add_argument("--execute", choices=("paper", "ftmo", "ibkr"), default="paper",
+                    help="paper = simulate only; ftmo = MT5 CFDs (creds from env FTMO_LOGIN/"
+                         "FTMO_PASSWORD/FTMO_SERVER); ibkr = CME micros via TWS/Gateway")
+    ap.add_argument("--account-size", type=float, help="initial balance for the loss limits (ftmo/ibkr)")
+    ap.add_argument("--daily-loss-pct", type=float, default=5.0)
+    ap.add_argument("--total-loss-pct", type=float, default=10.0)
+    ap.add_argument("--news", action="append", default=[],
+                    help="news blackout 'HH:MM[:minutes]' CT, repeatable, e.g. --news 07:30:3")
+    ap.add_argument("--no-weekend-flat", action="store_true", help="e.g. FTMO Swing accounts")
+    ap.add_argument("--ibkr-port", type=int, default=7497, help="7497 TWS paper, 4002 Gateway paper")
     args = ap.parse_args()
+    if args.execute != "paper" and not args.account_size:
+        ap.error("--account-size is required with --execute ftmo/ibkr")
     if args.gex and "MNQ" not in args.symbol:
         ap.error("--gex needs --symbol MNQ")
 
@@ -73,7 +96,26 @@ def main() -> None:
         except Exception as e:  # historical data can lag real time; fall back to warm-up
             print(f"{s}: ATR seed failed ({e}); warming up from live bars")
 
-    # paper brackets (no orders are sent anywhere): standalone stack_score
+    worker: ExecutionWorker | None = None
+    if args.execute != "paper":
+        guard = AccountGuard(GuardConfig(
+            args.account_size, args.daily_loss_pct, args.total_loss_pct,
+            news_blackouts_ct=[(n[:5], int(n[6:] or 2)) for n in args.news],
+            weekend_flat=not args.no_weekend_flat))
+        if args.execute == "ftmo":
+            def make():
+                login = os.environ.get("FTMO_LOGIN")
+                return MT5Executor(INSTRUMENTS, login=int(login) if login else None,
+                                   password=os.environ.get("FTMO_PASSWORD"),
+                                   server=os.environ.get("FTMO_SERVER"))
+        else:
+            def make():
+                return IBKRExecutor(INSTRUMENTS, port=args.ibkr_port)
+        worker = ExecutionWorker(make, guard).start()
+        print(f"execution: {args.execute} connected; limits daily {args.daily_loss_pct}% / "
+              f"total {args.total_loss_pct}% of {args.account_size:,.0f}")
+
+    # paper brackets (always run as a shadow of what the strategy intends): standalone stack_score
     # trigger at a bar close -> entry on the next trade; SL/TP checked on every
     # trade; flat 5 min before each instrument's session end
     mgrs = {s: BracketManager(INSTRUMENTS[s], args.slippage_ticks, args.commission)
@@ -123,10 +165,20 @@ def main() -> None:
         print(f"{sym} {t}  delta={bar.delta:+d} cvd={bar.cvd:+d} vol={bar.volume} score={score:+d}{note}")
         now_ct = datetime.fromtimestamp(bar.start_ts / 1e9, CT).time()
         in_flat_window = flat_at[sym] <= now_ct < time.fromisoformat(cfg.session_end)
+        ts_close = bar.start_ts + cfg.bar_seconds * NS
+        if worker is not None:
+            worker.tick(ts_close)                   # guard limits + broker-side close bookkeeping
+            if in_flat_window:
+                worker.flatten(sym, ts_close)
         if abs(score) >= args.trigger_threshold and not in_flat_window:
             d = 1 if score > 0 else -1
-            mgrs[sym].signal(d, risk[sym].plan(d, bar.close, ctx.total_gex if ctx else None),
-                             tag=f"score {score:+d}" + (f", {ctx.regime} gamma" if ctx else ""))
+            plan = risk[sym].plan(d, bar.close, ctx.total_gex if ctx else None)
+            tag = f"score {score:+d}" + (f", {ctx.regime} gamma" if ctx else "")
+            mgrs[sym].signal(d, plan, tag=tag)
+            if worker is not None and plan is not None:
+                # venue sizes from the $ risk; SL/TP go as point distances
+                worker.signal(BracketRequest(sym, d, args.risk_usd, plan.stop_points,
+                                             plan.target_points, bar.close, tag), ts_close)
 
     # Each instrument has isolated state; handlers are read-only at runtime,
     # so thread-per-instrument is safe here. The options thread shares state
