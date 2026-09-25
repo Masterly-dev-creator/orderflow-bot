@@ -9,6 +9,32 @@ from orderflow.hub import MarketDataHub
 DATASET = "GLBX.MDP3"     # one dataset covers MNQ, MES, MGC, M6E, full CME
 
 
+def fetch_to_cache(client, path: str, retries: int = 4, **req) -> None:
+    """get_range(**req) into `path`, safely: downloads to `path.part` and
+    renames only on success (a failed request can never leave a file the
+    cache would trust), retrying server-side errors (5xx / gateway
+    timeouts, seen on real 2025 pulls) with backoff. Client errors (4xx:
+    bad symbol, no entitlement) are raised at once -- retrying cannot fix them."""
+    import os
+    import time
+
+    from databento.common.error import BentoClientError
+    tmp = path + ".part"
+    for attempt in range(1, retries + 1):
+        try:
+            client.timeseries.get_range(**req, path=tmp)
+            os.replace(tmp, path)
+            return
+        except BentoClientError:
+            raise
+        except Exception:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            if attempt == retries:
+                raise
+            time.sleep(10 * 2 ** (attempt - 1))          # 10s, 20s, 40s
+
+
 def backfill(hub: MarketDataHub, cfg: InstrumentConfig, start: str, end: str,
              api_key: str | None = None, cache_dir: str | None = ".") -> int:
     """Replay historical MBO. MBO is on the order of GBs/day per instrument —
@@ -28,7 +54,7 @@ def backfill(hub: MarketDataHub, cfg: InstrumentConfig, start: str, end: str,
         path = os.path.join(cache_dir, f"mbo_{cfg.dbn_symbol}_{tag}.dbn")
         if not os.path.exists(path):
             client = db.Historical(key=api_key) if api_key else db.Historical()
-            client.timeseries.get_range(**req, path=path)
+            fetch_to_cache(client, path, **req)
         data = db.DBNStore.from_file(path)
     n = 0
     for rec in data:
@@ -72,7 +98,7 @@ def recent_ranges(cfg: InstrumentConfig, end: str, n: int = 14, api_key: str | N
             tag = f"{start}_{end}".replace(":", "")
             path = os.path.join(cache_dir, f"ohlcv1m_{cfg.dbn_symbol}_{tag}.dbn")
             if not os.path.exists(path):
-                client.timeseries.get_range(**req, path=path)
+                fetch_to_cache(client, path, **req)
             data = db.DBNStore.from_file(path)
         ranges = [(r.ts_event, (r.high - r.low) / 1_000_000_000) for r in data]
         if len(ranges) >= n:
@@ -99,7 +125,7 @@ def _option_store(client, label: str, symbols: list[str], schema: str, day: str,
         return client.timeseries.get_range(**req)
     path = os.path.join(cache_dir, f"{schema}_{label.replace('.', '_')}_{day}.dbn")
     if not os.path.exists(path):
-        client.timeseries.get_range(**req, path=path)
+        fetch_to_cache(client, path, **req)
     return db.DBNStore.from_file(path)
 
 

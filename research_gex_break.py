@@ -30,12 +30,14 @@ NEWS = ("08:44", "09:05")
 
 
 def run(setup=None, gates=None, out="calibration/gexbreak_trades.csv",
-        on_bar=None) -> list[dict]:
+        on_bar=None, sess=None, ohlcv=None) -> list[dict]:
     """setup(engine, day) runs after the GEX options load (e.g. to attach
     Net Drift and replay that day's option trades). gates: {name: fn(ts,
-    dirn) -> bool}; each gate trades its own independent copy of the rule
-    ("base" = ungated, always included). on_bar(day, ts, close) is called at
-    every RTH bar close (for predictive tests)."""
+    dirn, regime=, close=, vwap=) -> bool}; each gate trades its own
+    independent copy of the rule ("base" = ungated, always included).
+    vwap = RTH VWAP anchored 08:30 CT (typical price x ohlcv volume).
+    on_bar(day, ts, close) is called at every RTH bar close (for predictive
+    tests). sess / ohlcv default to research_regime's sessions and data."""
     import bisect
 
     from orderflow.adapters import options_backfill
@@ -45,11 +47,11 @@ def run(setup=None, gates=None, out="calibration/gexbreak_trades.csv",
     from orderflow.risk import RiskModel
     from orderflow.trade import BracketManager
 
-    gates = {"base": lambda ts, dirn: True, **(gates or {})}
+    gates = {"base": lambda ts, dirn, **_: True, **(gates or {})}
     cfg = INSTRUMENTS["MNQ"]
-    recs, ts_index = load_ohlcv()
+    recs, ts_index = ohlcv or load_ohlcv()
     rows = []
-    for d, prev, fut in sessions():
+    for d, prev, fut in (sess if sess is not None else sessions()):
         eng = OptionsEngine()
         options_backfill(eng, prev.isoformat(), schemas=("definition", "statistics"))
         if setup:
@@ -71,6 +73,7 @@ def run(setup=None, gates=None, out="calibration/gexbreak_trades.csv",
 
         ctx = tracker.update(o_ns, recs[i0][1])
         prev_close = recs[i0 - 1][4]
+        pv = vv = 0.0
         for ts, o, h, l, c, vol in recs[i0:i1]:
             for g, s in st_.items():
                 before = len(s["m"].closed)
@@ -78,6 +81,8 @@ def run(setup=None, gates=None, out="calibration/gexbreak_trades.csv",
                 book(g, s, s["m"].closed[before:])
             hm = datetime.fromtimestamp(ts / NS, CT).strftime("%H:%M")
             rm.update(_Bar(ts, h, l))
+            pv, vv = pv + (h + l + c) / 3 * vol, vv + vol
+            vwap = pv / vv if vv else None
             if on_bar:
                 on_bar(d, ts + 60 * NS, c)
             levels = {}
@@ -92,7 +97,8 @@ def run(setup=None, gates=None, out="calibration/gexbreak_trades.csv",
                     continue
                 for name, L in levels.items():
                     dirn = 1 if prev_close <= L < c else -1 if prev_close >= L > c else 0
-                    if dirn == 0 or (name, dirn) in s["fired"] or not gates[g](ts + 60 * NS, dirn):
+                    if dirn == 0 or (name, dirn) in s["fired"] or not gates[g](
+                            ts + 60 * NS, dirn, regime=reg, close=c, vwap=vwap):
                         continue
                     plan = rm.plan(dirn, c, g_usd)
                     if m.signal(dirn, plan, tag=reg):

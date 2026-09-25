@@ -78,8 +78,8 @@ def main() -> None:
     def on_bar(d, ts, c):
         obs.append((d.isoformat(), ts, c, s_of(cur[0], ts), s_of(cur[1], ts)))
 
-    gates = {"drift_agree": lambda ts, dirn: s_of(cur[0], ts) == dirn,
-             "drift0_agree": lambda ts, dirn: s_of(cur[1], ts) == dirn}
+    gates = {"drift_agree": lambda ts, dirn, **_: s_of(cur[0], ts) == dirn,
+             "drift0_agree": lambda ts, dirn, **_: s_of(cur[1], ts) == dirn}
     rows = run(setup, gates, out="calibration/netdrift_gexbreak_trades.csv", on_bar=on_bar)
 
     # ---- T1: predictive power
