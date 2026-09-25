@@ -1,5 +1,6 @@
 """Diagnostic #5: does our CURRENT (fixed) pipeline's total volume match
 the trades schema's total volume? Breaks down where any excess comes from."""
+from dataclasses import replace
 import databento as db
 
 from orderflow.adapters import DATASET
@@ -9,7 +10,7 @@ from orderflow.hub import MarketDataHub, _norm
 FIXED_PRICE_SCALE = 1_000_000_000
 START, END = "2025-11-18T14:30", "2025-11-18T14:35"  # 5-minute slice
 
-cfg = INSTRUMENTS["MNQ"]
+cfg = replace(INSTRUMENTS["MNQ"], dbn_symbol="MNQZ5")  # 2025-11 data: pinned to that front month
 client = db.Historical()
 
 # --- ground truth: trades schema total volume ---

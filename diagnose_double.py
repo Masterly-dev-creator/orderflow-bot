@@ -1,6 +1,7 @@
 """Diagnostic #4: correlate raw MBO 'F' fills against the 'trades' schema
 for one narrow slice, to determine whether the ~2x volume gap is genuine
 double-counting of single executions."""
+from dataclasses import replace
 from datetime import datetime
 
 import databento as db
@@ -11,7 +12,7 @@ from orderflow.core import CT
 from orderflow.hub import _norm
 
 FIXED_PRICE_SCALE = 1_000_000_000
-cfg = INSTRUMENTS["MNQ"]
+cfg = replace(INSTRUMENTS["MNQ"], dbn_symbol="MNQZ5")  # 2025-11 data: pinned to that front month
 client = db.Historical()
 
 print("=== MBO 'F' events, 08:30:00-08:31:00 CT ===")

@@ -1,5 +1,6 @@
 """Diagnostic #2: instrument the REAL hub/book pipeline (not raw record
 prices) to find which Trade objects produce the anomalous bar highs."""
+from dataclasses import replace
 from datetime import datetime
 
 import databento as db
@@ -11,7 +12,7 @@ from orderflow.hub import MarketDataHub, _norm
 
 FIXED_PRICE_SCALE = 1_000_000_000
 
-cfg = INSTRUMENTS["MNQ"]
+cfg = replace(INSTRUMENTS["MNQ"], dbn_symbol="MNQZ5")  # 2025-11 data: pinned to that front month
 hub = MarketDataHub()
 hub.register(cfg)
 _, book, agg = hub.instruments["MNQ"]

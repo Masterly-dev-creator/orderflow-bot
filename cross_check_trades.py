@@ -2,6 +2,7 @@
 own `trades` schema for the same window. `trades` carries Databento's OWN
 aggressor-side attribution (independent of our F/T dedup logic), so this
 checks both OHLC and delta/volume against a second derivation."""
+from dataclasses import replace
 from collections import defaultdict
 from datetime import datetime
 
@@ -13,7 +14,7 @@ from orderflow.core import CT
 from orderflow.hub import _norm
 
 FIXED_PRICE_SCALE = 1_000_000_000
-cfg = INSTRUMENTS["MNQ"]
+cfg = replace(INSTRUMENTS["MNQ"], dbn_symbol="MNQZ5")  # 2025-11 data: pinned to that front month
 
 client = db.Historical()
 data = client.timeseries.get_range(

@@ -24,15 +24,20 @@ class InstrumentConfig:
     open_atr_scale: float = 1.0
 
 
+# dbn_symbol = the LIVE front month (Dec 2026 as of 2026-09). Roll these
+# before each expiry: equity index/FX micros roll ~8 days before the
+# 3rd-Friday expiry (MNQ/MES/M6E -> H7 around 2026-12-10); MGC before its
+# delivery month (-> MGCG7 in late Nov 2026). Replays of older data pass
+# run_backfill.py --contract (e.g. MNQZ5 for the 2025 calibration sessions).
 INSTRUMENTS: dict[str, InstrumentConfig] = {
     # MNQ 2.90 (IQR 2.62-3.32)
-    "MNQ": InstrumentConfig("MNQ", "MNQZ5", 0.25, point_value=2.0, open_atr_scale=2.90),
+    "MNQ": InstrumentConfig("MNQ", "MNQZ6", 0.25, point_value=2.0, open_atr_scale=2.90),
     # MES 2.51 (IQR 2.31-2.80)
-    "MES": InstrumentConfig("MES", "MESZ5", 0.25, point_value=5.0, open_atr_scale=2.51),
+    "MES": InstrumentConfig("MES", "MESZ6", 0.25, point_value=5.0, open_atr_scale=2.51),
     # MGC: 08:30 CT equity open 1.70 (IQR 1.42-1.98) beat its 07:20 open (1.21)
-    "MGC": InstrumentConfig("MGC", "MGCZ5", 0.10, session_end="16:30",
+    "MGC": InstrumentConfig("MGC", "MGCZ6", 0.10, session_end="16:30",
                             imbalance_ratio=2.5, point_value=10.0, open_atr_scale=1.70),
     # M6E: weak/noisy, 08:30 CT 1.23 (IQR 0.97-1.84)
-    "M6E": InstrumentConfig("M6E", "M6EZ5", 0.0001, imbalance_ratio=2.0,
+    "M6E": InstrumentConfig("M6E", "M6EZ6", 0.0001, imbalance_ratio=2.0,
                             stack_depth=2, point_value=12_500.0, open_atr_scale=1.23),
 }

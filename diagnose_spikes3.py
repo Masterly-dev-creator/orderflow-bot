@@ -1,5 +1,6 @@
 """Diagnostic #3: full event history for the 3 specific order_ids behind
 the extreme outlier fills (2025-11-18 window)."""
+from dataclasses import replace
 import databento as db
 
 from orderflow.adapters import DATASET
@@ -11,7 +12,7 @@ from datetime import datetime
 TARGET_IDS = {6869102839726, 6869115718806, 6869120536023}
 FIXED_PRICE_SCALE = 1_000_000_000
 
-cfg = INSTRUMENTS["MNQ"]
+cfg = replace(INSTRUMENTS["MNQ"], dbn_symbol="MNQZ5")  # 2025-11 data: pinned to that front month
 client = db.Historical()
 data = client.timeseries.get_range(
     dataset=DATASET, schema="mbo",

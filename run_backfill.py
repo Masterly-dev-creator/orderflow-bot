@@ -1,6 +1,6 @@
 """Replay historical MBO, print bars, render ASCII footprint, export CSV.
 
-  python run_backfill.py --symbol MNQ --start 2025-11-18T14:30 --end 2025-11-18T16:30 --out mnq.csv
+  python run_backfill.py --symbol MNQ --contract MNQZ5 --start 2025-11-18T14:30 --end 2025-11-18T16:30 --out mnq.csv
 
 With --options-day D (MNQ only), each bar also gets GEX context from NQ/MNQ
 options definitions + statistics of UTC day D (cached .dbn, ~$0.28 if not).
@@ -10,6 +10,7 @@ own OI only arrives ~23:09 CT, in the next day's file, and is not loaded).
 """
 import argparse
 import csv
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -58,6 +59,8 @@ def main() -> None:
                      help="bars on each side required to confirm a swing high/low (uncalibrated)")
     ap.add_argument("--trigger-threshold", type=int, default=3,
                      help="min |stack_score| for a standalone trigger (uncalibrated)")
+    ap.add_argument("--contract", help="override the config's live contract for older data, "
+                                       "e.g. MNQZ5 for 2025 sessions")
     ap.add_argument("--options-day", help="UTC day of NQ options data for GEX, e.g. 2025-11-21 (MNQ only)")
     ap.add_argument("--options-cache", default=".", help="directory of options .dbn cache")
     ap.add_argument("--risk-usd", type=float, default=DEFAULT_RISK_USD, help="$ risked per trade")
@@ -69,6 +72,8 @@ def main() -> None:
     args = ap.parse_args()
 
     cfg = INSTRUMENTS[args.symbol]
+    if args.contract:
+        cfg = replace(cfg, dbn_symbol=args.contract)
     hub = MarketDataHub()
     hub.register(cfg)
     vwap = SessionVWAP()

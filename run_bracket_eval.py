@@ -16,7 +16,7 @@ import statistics as st
 import subprocess
 import sys
 
-from run_calibration import OUT_DIR, SESSIONS, WINDOW
+from run_calibration import CONTRACT, OUT_DIR, SESSIONS, WINDOW
 
 
 def aggregate(prefix: str) -> None:
@@ -71,7 +71,7 @@ def main() -> None:
                 continue
             print(f"{day}: replaying", flush=True)
             with open(out.replace(".csv", ".log"), "w") as f:
-                r = subprocess.run([sys.executable, "run_backfill.py", "--symbol", "MNQ",
+                r = subprocess.run([sys.executable, "run_backfill.py", "--symbol", "MNQ", "--contract", CONTRACT,
                                     "--start", f"{day}T{WINDOW[0]}", "--end", f"{day}T{WINDOW[1]}",
                                     "--options-day", opt_day, "--out", out] + extra,
                                    stdout=f, stderr=subprocess.STDOUT)

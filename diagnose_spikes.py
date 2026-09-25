@@ -1,5 +1,6 @@
 """One-off diagnostic: find which raw MBO record(s) produced the outlier
 highs seen in the first backfill (09:14, 09:52, 10:10 CT on 2025-11-18)."""
+from dataclasses import replace
 from datetime import datetime
 import databento as db
 
@@ -9,7 +10,7 @@ from orderflow.core import CT
 
 FIXED_PRICE_SCALE = 1_000_000_000
 
-cfg = INSTRUMENTS["MNQ"]
+cfg = replace(INSTRUMENTS["MNQ"], dbn_symbol="MNQZ5")  # 2025-11 data: pinned to that front month
 client = db.Historical()
 data = client.timeseries.get_range(
     dataset=DATASET, schema="mbo",

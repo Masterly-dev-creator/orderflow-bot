@@ -29,6 +29,7 @@ SESSIONS = [
     ("2025-11-20", "2025-11-19"), ("2025-11-21", "2025-11-20"),
 ]
 WINDOW = ("14:30", "16:30")      # UTC = 08:30-10:30 CT (CST)
+CONTRACT = "MNQZ5"               # front month for every session above
 OUT_DIR = "calibration"
 
 
@@ -48,7 +49,7 @@ def main() -> None:
             print(f"{day}: replaying (options {opt_day}) -> {out}", flush=True)
             with open(log, "w") as f:
                 r = subprocess.run(
-                    [sys.executable, "run_backfill.py", "--symbol", "MNQ",
+                    [sys.executable, "run_backfill.py", "--symbol", "MNQ", "--contract", CONTRACT,
                      "--start", f"{day}T{WINDOW[0]}", "--end", f"{day}T{WINDOW[1]}",
                      "--options-day", opt_day, "--out", out],
                     stdout=f, stderr=subprocess.STDOUT)
