@@ -63,6 +63,12 @@ b.signal(-1, plan(-1))
 b.on_bar(100.0, 101.0, 99.0, 12)
 assert b.on_bar(95.0, 96.0, 80.0, 13).reason == "target"
 
+# fill_now: immediate stop-entry fill with slippage; refused when not flat
+f = BracketManager(CFG, slippage_ticks=1, commission_per_side=0.0)
+assert f.fill_now(1, plan(1), 100.0, 20) and f.position.entry == 100.25
+assert not f.fill_now(-1, plan(-1), 100.0, 21)
+assert not BracketManager(CFG).fill_now(1, None, 100.0, 22)
+
 assert summarize([]) == "no trades"
 s = summarize(m.closed)
 assert s.startswith("3 trades") and "1 target / 1 stop / 1 flatten" in s

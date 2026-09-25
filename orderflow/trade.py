@@ -80,6 +80,15 @@ class BracketManager:
         self.pending = (direction, plan, tag)
         return True
 
+    def fill_now(self, direction: int, plan: RiskPlan | None, price: float, ts: int,
+                 tag: str = "") -> bool:
+        """Immediate entry at `price` (+ slippage), e.g. a stop-entry that
+        triggered inside a bar. Same eligibility rules as signal()."""
+        if not self.signal(direction, plan, tag):
+            return False
+        self._fill(price, ts)
+        return True
+
     def _fill(self, price: float, ts: int) -> None:
         direction, plan, tag = self.pending
         self.pending = None
