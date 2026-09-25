@@ -15,6 +15,13 @@ keep it inside the GEX range the fit saw (about -$1.1bn..+$1.5bn).
 GEX showed NO directional edge for stack triggers, so it never changes
 direction or whether to trade -- only how wide and how big.
 
+MNQ ONLY. Euro GEX was tested the same way for M6E (calibrate_gex_risk_fx.py,
+57 sessions 2025-09-15..12-05, 6E 07:00-12:00 CT): slope +0.0016/$bn,
+95% CI -0.020..+0.020, R2 unchanged (0.405) -- no effect, so M6E sizing
+uses mult 1.0 (callers pass no GEX). Nearest-expiry implied vol added a
+non-significant hint (log-IV slope +0.060, CI -0.014..+0.147). MES / MGC:
+no options model -> 1.0.
+
 stop_atr / target_atr / risk_usd are placeholders, like config.py's signal
 thresholds: NOT calibrated.
 """

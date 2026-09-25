@@ -6,7 +6,7 @@ interest and GEX / implied vol.
 
 NQ: BILLED ~$0.36/day (definition + statistics + tbbo, four parent groups);
 flow quantities are NQ-equivalent contracts (MNQ = 0.1).
-EUR: ~$0.18/day (definition + statistics only -- GEX / implied vol, no flow).
+EUR: ~$0.012/day (definition + statistics only -- GEX / implied vol, no flow).
 Cached days (.dbn in --cache) are free.
 """
 import argparse
