@@ -1,6 +1,7 @@
 """Live streams, one thread per instrument. Validation/paper only at this stage.
   python run_live.py --symbol MNQ --symbol MGC
   python run_live.py --symbol MNQ --gex      # + NQ/MNQ options GEX per MNQ bar
+  python run_live.py --symbol M6E --gex      # + euro FX options IV / GEX per M6E bar (context only)
 
   python run_live.py --symbol MNQ --gex --execute ftmo --account-size 100000 --news 07:30:3
   python run_live.py --symbol MNQ --execute ibkr --account-size 25000 --ibkr-port 7497
@@ -26,7 +27,9 @@ from orderflow.config import INSTRUMENTS
 from orderflow.core import CT, NS, FootprintBar
 from orderflow.gex import GexTracker
 from orderflow.hub import MarketDataHub
-from orderflow.options import OptionsEngine
+from orderflow.gex import TRACKER_PARAMS
+from orderflow.options import (ALL_EUR_OPTION_PARENTS, ALL_OPTION_PARENTS, EUR_OPTION_PARENT_GROUPS,
+                               OPTION_PARENT_GROUPS, OptionsEngine)
 from orderflow.execution import BracketRequest, IBKRExecutor, MT5Executor
 from orderflow.filters import short_gamma_fade_veto
 from orderflow.guard import AccountGuard, GuardConfig
@@ -67,26 +70,35 @@ def main() -> None:
     args = ap.parse_args()
     if args.execute != "paper" and not args.account_size:
         ap.error("--account-size is required with --execute ftmo/ibkr")
-    if args.gex and "MNQ" not in args.symbol:
-        ap.error("--gex needs --symbol MNQ")
+    if args.gex and not {"MNQ", "M6E"} & set(args.symbol):
+        ap.error("--gex needs --symbol MNQ and/or M6E")
 
     hub = MarketDataHub()
     for s in args.symbol:
         hub.register(INSTRUMENTS[s])
 
-    gex: GexTracker | None = None
+    gex: GexTracker | None = None          # NQ options -> MNQ (feeds risk + veto)
+    eur_gex: GexTracker | None = None      # 6E options -> M6E (context only, uncalibrated)
     threads = []
     if args.gex:
-        eng = OptionsEngine()
         now = datetime.now(timezone.utc)
         day = previous_weekday(now.date()).isoformat()
-        print(f"preloading options definitions + statistics for {day} ...")
-        options_backfill(eng, day, cache_dir=args.options_cache,
-                         schemas=("definition", "statistics"))
-        gex = GexTracker(eng, INSTRUMENTS["MNQ"].dbn_symbol)
         replay = (now - timedelta(hours=23)).strftime("%Y-%m-%dT%H:%M:%S")
-        threads.append(threading.Thread(target=options_stream_live, args=(eng,),
-                                        kwargs={"start": replay}, daemon=True))
+        for sym, groups, parents in (("MNQ", OPTION_PARENT_GROUPS, ALL_OPTION_PARENTS),
+                                     ("M6E", EUR_OPTION_PARENT_GROUPS, ALL_EUR_OPTION_PARENTS)):
+            if sym not in args.symbol:
+                continue
+            eng = OptionsEngine()
+            print(f"{sym}: preloading options definitions + statistics for {day} ...")
+            options_backfill(eng, day, groups=groups, cache_dir=args.options_cache,
+                             schemas=("definition", "statistics"))
+            tr = GexTracker(eng, INSTRUMENTS[sym].dbn_symbol, **TRACKER_PARAMS[sym])
+            if sym == "MNQ":
+                gex = tr
+            else:
+                eur_gex = tr
+            threads.append(threading.Thread(target=options_stream_live, args=(eng, parents),
+                                            kwargs={"start": replay}, daemon=True))
 
     risk = {s: RiskModel(INSTRUMENTS[s], args.risk_usd) for s in args.symbol}
     # seed ATR with the most recent 1-minute bars so stops exist from bar one
@@ -160,6 +172,12 @@ def main() -> None:
                     f"  gex={ctx.total_gex / 1e6:+.0f}M({ctx.regime}) near={ctx.near_gex / 1e6:+.0f}M "
                     f"flip={ctx.zero_gamma or 0:.0f} cw={ctx.call_wall or 0:.0f} "
                     f"pw={ctx.put_wall or 0:.0f} [settle {ctx.settlement_date}, OI {ctx.oi_date}]")
+        if eur_gex is not None and sym == "M6E":
+            e = eur_gex.update(bar.start_ts + cfg.bar_seconds * NS, bar.close)
+            note = ("  fx-opts: no model yet" if e is None else
+                    f"  fx-opts: {e.regime} gamma {e.total_gex / 1e6:+.0f}M "
+                    f"iv={e.atm_iv or 0:.2%}({e.atm_iv_expiry}) 24h 1sd={e.expected_move_24h or 0:.5f} "
+                    f"flip={e.zero_gamma or 0:.5f} cw={e.call_wall or 0:.4f} pw={e.put_wall or 0:.4f}")
         risk[sym].update(bar)
         rp = risk[sym].plan(1, bar.close, ctx.total_gex if ctx is not None else None)
         if rp is not None:

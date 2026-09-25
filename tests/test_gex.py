@@ -189,6 +189,43 @@ empty = GexTracker(OptionsEngine(), "MNQZ5")
 assert empty.update(AS_OF, 20000.0) is None and empty._tried_version == 0
 print("tracker passed: time decay, expiry drop-out, basis mapping, rebuild on quiet OI burst")
 
+# ---------------------------------------------------------------- euro FX scale
+from orderflow.gex import TRACKER_PARAMS  # noqa: E402
+from orderflow.options import full_future  # noqa: E402
+
+assert [full_future(s) for s in ("MNQZ6", "M6EZ6", "MESZ6", "MGCZ6", "NQZ6", "6EZ6")] == \
+    ["NQZ6", "6EZ6", "ESZ6", "GCZ6", "NQZ6", "6EZ6"]
+fx = OptionsEngine()
+F_E, V_E = 1.1550, 0.065
+EXP_D1 = AS_OF + 24 * 3600 * S                       # expires in 24h
+EXP_M = int(datetime(2025, 12, 5, 9, 0, tzinfo=CT).timestamp() * S)
+iid = 10_000
+for exp in (EXP_D1, EXP_M):
+    t = (exp - AS_OF) / (365 * 86400 * S)
+    for k in [round(1.10 + 0.005 * j, 4) for j in range(23)]:
+        for cp in "CP":
+            iid += 1
+            fx.registry.contracts[iid] = OptionContract(iid, f"EUU {cp}{k}", "EUU", cp, k, exp,
+                                                        "6EZ5", 125_000.0)
+            px = float(black76(F_E, k, t, V_E, R, cp == "C"))
+            fx.oi.settlement[iid] = round(px / 0.00005) * 0.00005           # euro option tick
+            fx.oi.oi[iid] = 100
+pe = TRACKER_PARAMS["M6E"]
+mf = GexModel(fx, AS_OF, r=R, min_price=pe["min_price"])
+assert mf.ref_future == "6EZ5" and abs(mf.forwards["6EZ5"] - F_E) < 0.00005
+iv, e = mf.atm_iv()
+assert abs(iv - V_E) < 0.003 and e == datetime(2025, 11, 22).date()     # nearest, 24h left
+mv = mf.expected_move(F_E)
+assert abs(mv - F_E * iv * (1 / 365) ** 0.5) < 1e-12 and 0.003 < mv < 0.005   # ~39 pips
+assert mf.atm_iv(now_ns=EXP_D1 - 3600 * S)[1] == datetime(2025, 12, 5).date(), "skips < 12h"
+# the NQ-scaled default floor (0.25) would drop every euro option
+assert np.isnan(GexModel(fx, AS_OF, r=R).raw_iv).all()
+trf = GexTracker(fx, "M6EZ5", r=R, **pe)
+cf = trf.update(AS_OF, 1.1550)
+assert cf is not None and abs(cf.atm_iv - iv) < 1e-12 and cf.expected_move_24h > 0
+assert cf.zero_gamma is None or 1.0 < cf.zero_gamma < 1.3
+print("euro FX passed: micro->full mapping, forward, nearest ATM IV, 24h expected move, FX params")
+
 
 # ---------------------------------------------------------------- real data
 def test_real_nov21():
@@ -233,6 +270,30 @@ def test_real_nov21():
           f"first ctx gex ${ctxs[0].total_gex / 1e6:,.0f}M {ctxs[0].regime}, flip {ctxs[0].zero_gamma:.0f}")
 
 
+def test_real_eur_nov20():
+    root = os.path.join(os.path.dirname(__file__), "..")
+    need = [f"{s}_{g}_2025-11-20.dbn" for s in ("definition", "statistics") for g in ("6E_OPT", "6E_WEEKLY")]
+    if not all(os.path.exists(os.path.join(root, f)) for f in need):
+        print("real euro part skipped: .dbn cache not present")
+        return
+    from orderflow.adapters import options_backfill
+    from orderflow.options import EUR_OPTION_PARENT_GROUPS
+    e = OptionsEngine()
+    options_backfill(e, "2025-11-20", groups=EUR_OPTION_PARENT_GROUPS, cache_dir=root,
+                     schemas=("definition", "statistics"))
+    as_of = int(datetime(2025, 11, 20, 16, 0, tzinfo=CT).timestamp() * S)
+    m = GexModel(e, as_of, min_price=TRACKER_PARAMS["M6E"]["min_price"], ref_future="6EZ5")
+    z5 = [ef.forward for ef in m.expiry_forwards if ef.future == "6EZ5"]
+    assert len(z5) >= 8 and max(z5) - min(z5) < 0.0002, z5          # parity agrees across expiries
+    assert 1.10 < m.forwards["6EZ5"] < 1.20 and m.forwards["6EH6"] > m.forwards["6EZ5"]   # USD-EUR carry
+    iv, _ = m.atm_iv()
+    assert 0.03 < iv < 0.12
+    mv = m.expected_move(m.ref_forward)
+    print(f"real euro passed: 6EZ5 F={m.forwards['6EZ5']:.5f}, nearest ATM IV {iv:.2%}, "
+          f"24h 1-sigma {mv:.5f} ({mv / 0.0001:.0f} pips)")
+
+
 if __name__ == "__main__":
     test_real_nov21()
+    test_real_eur_nov20()
     print("ALL GEX TESTS PASSED")

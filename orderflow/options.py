@@ -55,6 +55,17 @@ OPTION_PARENT_GROUPS: dict[str, list[str]] = {
 }
 ALL_OPTION_PARENTS = [p for g in OPTION_PARENT_GROUPS.values() for p in g]
 
+# Euro FX options on 6E futures (verified via symbology + definitions,
+# 2025-11-20): EUU = monthly/quarterly; 1EU..5EU = Friday weeklies;
+# MO/TU/WE/SU 1..5 = Monday..Thursday weeklies; all $125,000/1.0, strikes
+# ~0.80-1.37. NOT EW1..EW4 -- those are E-mini S&P 500 weeklies (ES, $50).
+EUR_OPTION_PARENT_GROUPS: dict[str, list[str]] = {
+    "6E.OPT": ["EUU.OPT"],
+    "6E_WEEKLY": ([f"{w}EU.OPT" for w in range(1, 6)]
+                  + [f"{d}{w}.OPT" for d in ("MO", "TU", "WE", "SU") for w in range(1, 6)]),
+}
+ALL_EUR_OPTION_PARENTS = [p for g in EUR_OPTION_PARENT_GROUPS.values() for p in g]
+
 # Databento StatType values used here (databento.StatType.*)
 STAT_SETTLEMENT_PRICE = 3
 STAT_CLEARED_VOLUME = 6
@@ -71,9 +82,20 @@ def _px(raw: int) -> float | None:
     return None if raw == UNDEF_I64 else raw / FIXED_PRICE_SCALE
 
 
-def nq_future(underlying: str) -> str:
-    """'MNQZ5' -> 'NQZ5' so NQ and MNQ options aggregate on one future."""
-    return underlying[1:] if underlying.startswith("MNQ") else underlying
+MICRO_TO_FULL = {"MNQ": "NQ", "MES": "ES", "MGC": "GC", "M6E": "6E"}
+
+
+def full_future(underlying: str) -> str:
+    """Micro -> full-size future of the same month ('MNQZ5' -> 'NQZ5',
+    'M6EZ6' -> '6EZ6'), so micro and full options aggregate on one future
+    and a micro price maps onto the full contract's options."""
+    for micro, full in MICRO_TO_FULL.items():
+        if underlying.startswith(micro):
+            return full + underlying[len(micro):]
+    return underlying
+
+
+nq_future = full_future          # original name, kept for existing callers
 
 
 def ct_date(ts_ns: int) -> date:
@@ -99,11 +121,12 @@ class OptionContract:
 
     @property
     def future(self) -> str:
-        return nq_future(self.underlying)
+        return full_future(self.underlying)
 
     @property
     def nq_eq(self) -> float:
-        """NQ-equivalent contracts per contract (MNQ = 0.1)."""
+        """NQ-equivalent contracts per contract (MNQ = 0.1). Only meaningful
+        for NQ/MNQ options -- flow totals for other products are not NQ-eq."""
         return self.multiplier / NQ_MULTIPLIER
 
 

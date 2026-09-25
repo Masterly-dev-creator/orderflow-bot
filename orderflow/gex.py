@@ -38,7 +38,7 @@ from datetime import date
 import numpy as np
 
 from orderflow.core import NS
-from orderflow.options import OptionsEngine, ct_date, nq_future
+from orderflow.options import OptionsEngine, ct_date, full_future, nq_future
 
 YEAR_NS = 365 * 86_400 * NS
 MIN_T_YEARS = 5 / (365 * 24 * 60)        # floor: 5 minutes to expiry
@@ -298,6 +298,29 @@ class GexModel:
         put = min(lv, key=lambda k: lv[k][1])
         return call, put
 
+    def atm_iv(self, now_ns: int | None = None, min_hours: float = 12.0,
+               future: str | None = None) -> tuple[float, date] | None:
+        """(ATM implied vol, expiry) of the NEAREST expiry on `future`
+        (default: the reference future) with at least `min_hours` left --
+        with daily weeklies this is the overnight-style vol. ATM = the strike
+        nearest the forward; IV averaged over its call and put."""
+        fut = full_future(future) if future else self.ref_future
+        now = self.as_of_ns if now_ns is None else now_ns
+        left = (self.exp_ns - now) / (3600 * NS)
+        sel = (self.future == fut) & (left >= min_hours) & ~np.isnan(self.iv)
+        if not sel.any():
+            return None
+        e0 = self.exp_ns[sel].min()
+        s2 = sel & (self.exp_ns == e0)
+        k = self.strike[s2][np.argmin(np.abs(self.strike[s2] - self.forwards[fut]))]
+        return float(np.mean(self.iv[s2 & (self.strike == k)])), self.expiry[s2][0]
+
+    def expected_move(self, price: float, now_ns: int | None = None, hours: float = 24.0,
+                      min_hours: float = 12.0) -> float | None:
+        """1-sigma move over `hours` implied by atm_iv (price x IV x sqrt(t))."""
+        a = self.atm_iv(now_ns, min_hours)
+        return None if a is None else price * a[0] * (hours / (365 * 24)) ** 0.5
+
     def _dte_mask(self, max_dte: int | None, now_ns: int | None = None) -> np.ndarray:
         if max_dte is None:
             return np.ones(self.strike.shape, dtype=bool)
@@ -319,6 +342,9 @@ class GexContext:
     put_wall: float | None
     settlement_date: date | None   # newest settlement the model was built on
     oi_date: date | None           # newest OI reference date
+    atm_iv: float | None = None    # nearest-expiry ATM IV (>= 12h left)
+    atm_iv_expiry: date | None = None
+    expected_move_24h: float | None = None   # 1-sigma, price units
 
     @property
     def regime(self) -> str:
@@ -344,8 +370,12 @@ class GexTracker:
 
     def __init__(self, engine: OptionsEngine, future: str, r: float = 0.04,
                  bucket: float = 50.0, near_dte: int = 7, refresh_s: float = 900,
-                 settle_quiet_s: float = 30) -> None:
+                 settle_quiet_s: float = 30, min_price: float = 0.25,
+                 step: float = 5.0) -> None:
+        """Defaults are NQ-scaled (index points). Other products need their
+        own: see TRACKER_PARAMS (e.g. euro FX: prices ~0.01, 0.005 strikes)."""
         self.engine = engine
+        self.min_price, self.step = min_price, step
         self.future = future
         self.r, self.bucket, self.near_dte = r, bucket, near_dte
         self.refresh_ns = int(refresh_s * NS)
@@ -365,7 +395,8 @@ class GexTracker:
             return                                  # burst still arriving
         self._tried_version = version               # one attempt per data version
         try:
-            m = GexModel(self.engine, ts, r=self.r, ref_future=nq_future(self.future))
+            m = GexModel(self.engine, ts, r=self.r, min_price=self.min_price,
+                         ref_future=nq_future(self.future))
             m.to_ref(0.0, self.future)              # traded future must be priced
         except (ValueError, KeyError):
             return                                  # not enough data yet
@@ -379,11 +410,12 @@ class GexTracker:
             return None
         ref = m.to_ref(price, self.future)
         if self._levels_ts is None or ts - self._levels_ts >= self.refresh_ns:
-            zg = m.zero_gamma(around=ref, now_ns=ts)
+            zg = m.zero_gamma(around=ref, step=self.step, now_ns=ts)
             # at the CURRENT price: per-strike gamma depends on where F is
             cw, pw = m.walls(ref, bucket=self.bucket, now_ns=ts)
-            self._levels, self._levels_ts = (zg, cw, pw), ts
-        zg, cw, pw = self._levels
+            iv = m.atm_iv(ts)
+            self._levels, self._levels_ts = (zg, cw, pw, iv), ts
+        zg, cw, pw, iv = self._levels
         return GexContext(
             ts, price, ref,
             float(m.gex(ref, ts).sum()),
@@ -391,4 +423,14 @@ class GexTracker:
             zg, cw, pw,
             m.settlement_dates[-1] if m.settlement_dates else None,
             m.oi_dates[-1] if m.oi_dates else None,
+            iv[0] if iv else None, iv[1] if iv else None,
+            price * iv[0] * (1 / 365) ** 0.5 if iv else None,
         )
+
+
+# Per-product tracker settings: option price floor for IV, zero-gamma grid
+# step and wall bucket, all in that product's price units.
+TRACKER_PARAMS: dict[str, dict] = {
+    "MNQ": dict(min_price=0.25, step=5.0, bucket=50.0),       # index points
+    "M6E": dict(min_price=0.0002, step=0.0005, bucket=0.005),  # USD per EUR
+}
