@@ -28,7 +28,9 @@ from orderflow.gex import GexTracker
 from orderflow.hub import MarketDataHub
 from orderflow.options import OptionsEngine
 from orderflow.execution import BracketRequest, IBKRExecutor, MT5Executor
+from orderflow.filters import short_gamma_fade_veto
 from orderflow.guard import AccountGuard, GuardConfig
+from orderflow.indicators import AnchoredVWAP
 from orderflow.live_exec import ExecutionWorker
 from orderflow.risk import DEFAULT_RISK_USD, RiskModel
 from orderflow.signals import stack_score
@@ -120,6 +122,7 @@ def main() -> None:
     # trade; flat 5 min before each instrument's session end
     mgrs = {s: BracketManager(INSTRUMENTS[s], args.slippage_ticks, args.commission)
             for s in args.symbol}
+    rth_vwap = {s: AnchoredVWAP() for s in args.symbol}      # for the short-gamma veto
     flat_at = {s: (datetime.combine(datetime.now().date(), time.fromisoformat(INSTRUMENTS[s].session_end))
                    - timedelta(minutes=5)).time() for s in args.symbol}
 
@@ -170,8 +173,13 @@ def main() -> None:
             worker.tick(ts_close)                   # guard limits + broker-side close bookkeeping
             if in_flat_window:
                 worker.flatten(sym, ts_close)
+        rth_vwap[sym].update(bar)
         if abs(score) >= args.trigger_threshold and not in_flat_window:
             d = 1 if score > 0 else -1
+            veto = short_gamma_fade_veto(d, bar.close, rth_vwap[sym].vwap, ctx.regime if ctx else None)
+            if veto:
+                print(f"  -- {sym} VETO {veto}")
+                return
             plan = risk[sym].plan(d, bar.close, ctx.total_gex if ctx else None)
             tag = f"score {score:+d}" + (f", {ctx.regime} gamma" if ctx else "")
             mgrs[sym].signal(d, plan, tag=tag)

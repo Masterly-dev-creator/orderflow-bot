@@ -18,7 +18,8 @@ from orderflow.config import INSTRUMENTS
 from orderflow.core import CT, NS, FootprintBar
 from orderflow.gex import GexTracker
 from orderflow.hub import MarketDataHub
-from orderflow.indicators import SessionVWAP
+from orderflow.filters import short_gamma_fade_veto
+from orderflow.indicators import AnchoredVWAP, SessionVWAP
 from orderflow.options import OptionsEngine
 from orderflow.risk import DEFAULT_RISK_USD, RiskModel
 from orderflow.trade import BracketManager, summarize
@@ -91,6 +92,8 @@ def main() -> None:
     # the next trade, exits on every trade (divergence-confirmed triggers need
     # future bars, so they cannot be traded live and are not traded here)
     mgr = BracketManager(cfg, args.slippage_ticks, args.commission)
+    rth_vwap = AnchoredVWAP()                  # 08:30 CT anchor, for the short-gamma veto
+    vetoed: list[str] = []
     last_px: list = [None, 0]
 
     @hub.on_trade
@@ -159,10 +162,17 @@ def main() -> None:
         last_bar.clear(), last_bar.append(bar)
         all_bars.append(bar)
         bar_risk.append((risk.atr, g_usd))
+        rth_vwap.update(bar)
         if abs(score) >= args.trigger_threshold:
             d = 1 if score > 0 else -1
-            mgr.signal(d, risk.plan(d, bar.close, g_usd),
-                       tag=f"score {score:+d}" + (f", {ctx.regime} gamma" if ctx else ""))
+            veto = short_gamma_fade_veto(d, bar.close, rth_vwap.vwap, ctx.regime if ctx else None)
+            if veto:
+                if mgr.flat:
+                    vetoed.append(veto)
+                    print(f"    -- VETO {veto}")
+            else:
+                mgr.signal(d, risk.plan(d, bar.close, g_usd),
+                           tag=f"score {score:+d}" + (f", {ctx.regime} gamma" if ctx else ""))
         rows.append([sym, datetime.fromtimestamp(bar.start_ts / 1e9, timezone.utc).isoformat(),
                      bar.open, bar.high, bar.low, bar.close, bar.delta,
                      bar.cvd, bar.volume, len(bar.levels), bar.best_bid, bar.best_ask,
@@ -179,7 +189,7 @@ def main() -> None:
     if last_px[0] is not None:
         mgr.flatten(last_px[0], last_px[1])          # window end
     print(f"\n{n:,} MBO records -> {len(rows)} bars")
-    print(f"paper brackets: {summarize(mgr.closed)}")
+    print(f"paper brackets: {summarize(mgr.closed)}   ({len(vetoed)} entries vetoed while flat)")
     for tag in ("short gamma", "long gamma"):
         sub = [p for p in mgr.closed if tag in p.tag]
         if sub:

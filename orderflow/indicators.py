@@ -4,6 +4,9 @@ FootprintAggregator stamping it (see core.py/aggregator.py docstrings/
 comments). No aggregation, book, or bar-construction logic changed."""
 from __future__ import annotations
 from dataclasses import dataclass
+from datetime import datetime, time
+
+from orderflow.core import CT, NS
 
 
 @dataclass
@@ -49,3 +52,32 @@ class SessionVWAP:
         self.lower_1sd = self.vwap - sd
         self.upper_2sd = self.vwap + 2 * sd
         self.lower_2sd = self.vwap - 2 * sd
+
+
+class AnchoredVWAP:
+    """VWAP anchored at a fixed CT time each day (default 08:30, the RTH
+    open) -- the VWAP the entry research used (replays started at 08:30).
+    `vwap` is None before today's anchor (e.g. overnight), so nothing that
+    depends on it fires on a stale value. Same traded-level weighting as
+    SessionVWAP."""
+
+    def __init__(self, anchor_hm: str = "08:30") -> None:
+        self.anchor = time.fromisoformat(anchor_hm)
+        self.vwap: float | None = None
+        self._day = None
+        self._pv = 0.0
+        self._v = 0
+
+    def update(self, bar) -> None:
+        dt = datetime.fromtimestamp(bar.start_ts / NS, CT)
+        if dt.time() < self.anchor:
+            if dt.date() != self._day:
+                self.vwap = None           # new day, before its anchor
+            return
+        if dt.date() != self._day:
+            self._day, self._pv, self._v = dt.date(), 0.0, 0
+        for tick, lv in bar.levels.items():
+            if lv.total:
+                self._pv += tick * bar.tick_size * lv.total
+                self._v += lv.total
+        self.vwap = self._pv / self._v if self._v else None
