@@ -66,6 +66,8 @@ if ($Sessions) { $botArgs += @("--sessions", $Sessions) }
 if ($Mt5Symbols) { $botArgs += @("--mt5-symbols", $Mt5Symbols) }
 if ($Mt5Path) { $botArgs += @("--mt5-path", $Mt5Path) }
 $botArgs += @("--risk-usd", "$RiskUsd", "--daily-loss-pct", "$DailyLossPct", "--total-loss-pct", "$TotalLossPct")
+# Start-Process (Windows PowerShell 5.1) does not quote arguments: wrap any with spaces (e.g. -Mt5Path)
+$botArgs = @($botArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
 
 function Start-Bot {
     Start-Process -FilePath "py" -ArgumentList $botArgs -NoNewWindow -PassThru `

@@ -72,7 +72,7 @@ Databento data is licensed — don't commit or redistribute it.
 5. **FTMO trial ($25k):** install MetaTrader 5 from the FTMO client area, log in to the trial
    in it yourself, switch on Algo Trading (and Tools → Options → Expert Advisors → Allow
    algorithmic trading), check it with
-   `py mt5_check.py --path "C:\Program Files\FTMO MetaTrader 5\terminal64.exe" --symbols MNQ=US100.cash --risk-usd 175`
+   `py mt5_check.py --path "C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe" --symbols MNQ=US100.cash --risk-usd 175`
    (read-only: account, algo-trading permission, symbol names, sizing), then double-click
    **`start_bot_ftmo.bat`** ($175 risk, 5% / 10% guard, `ny_rth`). No password is given to the
    bot; it trades whatever account that terminal is logged into, and `-Mt5Path` picks the
