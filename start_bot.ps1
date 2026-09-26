@@ -6,6 +6,7 @@ into the TradingView alert.
   .\start_bot.bat                                  (dry run, $100k limits)
   powershell -File start_bot.ps1 -Execute ftmo -AccountSize 100000 -News "07:30:3"
   powershell -File start_bot.ps1 -NoTunnel         (local only, for testing)
+  start_bot.bat -Sessions ny_rth                   (only accept alerts 08:30-15:00 CT)
 
 Secret: $env:TV_WEBHOOK_SECRET if set, else the one saved in
 %USERPROFILE%\.orderflow_webhook_secret (created on first run). Paste it into
@@ -22,6 +23,7 @@ param(
     [double]$AccountSize = 100000,
     [int]$Port = 8080,
     [string[]]$News = @(),
+    [string]$Sessions = "",          # e.g. "ny_rth" or "london,newyork" (empty = accept all)
     [switch]$NoTunnel
 )
 $ErrorActionPreference = "Stop"
@@ -52,6 +54,7 @@ if (-not $NoTunnel -and -not $cloudflared) {
 
 $botArgs = @("-u", "run_webhook.py", "--execute", $Execute, "--account-size", "$AccountSize", "--port", "$Port")
 foreach ($n in $News) { $botArgs += @("--news", $n) }
+if ($Sessions) { $botArgs += @("--sessions", $Sessions) }
 
 function Start-Bot {
     Start-Process -FilePath "py" -ArgumentList $botArgs -NoNewWindow -PassThru `

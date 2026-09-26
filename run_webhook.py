@@ -4,6 +4,8 @@
   python run_webhook.py --execute dryrun --account-size 100000
   python run_webhook.py --execute ftmo --account-size 100000 --news 07:30:3
   python run_webhook.py --execute ibkr --account-size 25000 --ibkr-port 7497
+  python run_webhook.py --execute dryrun --account-size 100000 --sessions ny_rth
+  python run_webhook.py ... --sessions london,newyork      (his LuxAlgo windows)
 
 Then expose the port publicly (TradingView only posts to ports 80/443), e.g.
   cloudflared tunnel --url http://localhost:8080
@@ -23,7 +25,7 @@ from orderflow.execution import DryRunExecutor, IBKRExecutor, MT5Executor
 from orderflow.guard import AccountGuard, GuardConfig
 from orderflow.live_exec import ExecutionWorker
 from orderflow.risk import DEFAULT_RISK_USD
-from orderflow.webhook import Journal, WebhookService, make_server, make_worker_submit
+from orderflow.webhook import Journal, SessionFilter, WebhookService, make_server, make_worker_submit
 
 
 def main() -> None:
@@ -42,7 +44,15 @@ def main() -> None:
     ap.add_argument("--path", default="/tv")
     ap.add_argument("--journal", default="calibration/webhook_journal.csv")
     ap.add_argument("--symbols", default="MNQ,MES,MGC,M6E", help="allowed internal symbols")
+    ap.add_argument("--sessions", default="",
+                    help="only accept buy/sell alerts in these sessions, comma-separated: asia, london, "
+                         "newyork (his LuxAlgo UTC windows), ny_rth (08:30-15:00 CT), or "
+                         "'HH:MM-HH:MM@Area/City'. Empty = no filter. Flat alerts always pass.")
     args = ap.parse_args()
+    try:
+        sessions = SessionFilter(args.sessions.split(",")) if args.sessions else None
+    except ValueError as e:
+        ap.error(str(e))
 
     secret = os.environ.get("TV_WEBHOOK_SECRET", "")
     if len(secret) < 16:
@@ -66,11 +76,11 @@ def main() -> None:
 
     service = WebhookService(secret, make_worker_submit(worker, args.risk_usd), Journal(args.journal),
                              allowed={s.strip().upper() for s in args.symbols.split(",")},
-                             default_target_r=args.default_target_r)
+                             default_target_r=args.default_target_r, sessions=sessions)
     server = make_server(service, args.host, args.port, args.path)
     print(f"webhook: POST http://{args.host}:{args.port}{args.path}  ({args.execute}, "
           f"${args.risk_usd:.0f}/trade, limits {args.daily_loss_pct}%/{args.total_loss_pct}% of "
-          f"{args.account_size:,.0f})  journal -> {args.journal}")
+          f"{args.account_size:,.0f}, sessions: {sessions or 'all'})  journal -> {args.journal}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

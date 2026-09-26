@@ -38,8 +38,10 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from datetime import time as dtime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 from orderflow.config import INSTRUMENTS
 from orderflow.execution import BracketRequest
@@ -49,6 +51,46 @@ MAX_BODY = 16 * 1024
 
 class WebhookError(ValueError):
     """Bad alert payload; the message is journaled and returned to the sender."""
+
+
+# Named trading sessions. asia / london / newyork are his LuxAlgo "Sessions"
+# settings as seen on his chart (fixed UTC times: Tokyo 00-09, London 07-16,
+# New York 13-22). ny_rth is the window L2 was tested on (Chicago time, so it
+# follows daylight saving).
+SESSIONS = {
+    "asia": "00:00-09:00@UTC",
+    "london": "07:00-16:00@UTC",
+    "newyork": "13:00-22:00@UTC",
+    "ny_rth": "08:30-15:00@America/Chicago",
+}
+
+
+class SessionFilter:
+    """Accepts a moment if it falls in ANY of the given sessions. Each item
+    is a name from SESSIONS or 'HH:MM-HH:MM@Area/City' (end exclusive;
+    windows may cross midnight, e.g. '22:00-02:00@UTC')."""
+
+    def __init__(self, items: list[str]) -> None:
+        self.names = [s.strip() for s in items if s.strip()]
+        self.windows = []
+        for s in self.names:
+            spec = SESSIONS.get(s.lower(), s)
+            try:
+                span, tz = spec.split("@")
+                a, b = span.split("-")
+                self.windows.append((dtime.fromisoformat(a), dtime.fromisoformat(b), ZoneInfo(tz)))
+            except Exception:
+                raise ValueError(f"bad session {s!r}: use one of {sorted(SESSIONS)} or 'HH:MM-HH:MM@Area/City'")
+
+    def allows(self, when: datetime) -> bool:
+        for a, b, tz in self.windows:
+            t = when.astimezone(tz).time()
+            if (a <= t < b) if a < b else (t >= a or t < b):
+                return True
+        return False
+
+    def __str__(self) -> str:
+        return ",".join(self.names)
 
 
 @dataclass(slots=True)
@@ -154,11 +196,15 @@ class WebhookService:
 
     def __init__(self, secret: str, submit: Callable[[Signal], None], journal: Journal,
                  allowed: set[str] | None = None, default_target_r: float = 2.0,
-                 dedupe_seconds: float = 3600) -> None:
+                 dedupe_seconds: float = 3600, sessions: SessionFilter | None = None,
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
+        """sessions: only accept buy/sell alerts inside these sessions (flat
+        alerts are always accepted so a position can be closed any time)."""
         self.secret, self.submit, self.journal = secret, submit, journal
         self.allowed = allowed or set(INSTRUMENTS)
         self.default_target_r = default_target_r
         self.dedupe_s = dedupe_seconds
+        self.sessions, self.clock = sessions, clock
         self._seen: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -168,6 +214,10 @@ class WebhookService:
         except WebhookError as e:
             self.journal.write(None, "rejected", str(e))
             return (401 if str(e) == "bad secret" else 400), str(e)
+        if self.sessions and sig.action != "flat" and not self.sessions.allows(self.clock()):
+            why = f"outside session (allowed: {self.sessions})"
+            self.journal.write(sig, "rejected", why)
+            return 200, why                              # 200: a valid alert, deliberately ignored
         now = time.monotonic()
         with self._lock:
             self._seen = {k: t for k, t in self._seen.items() if now - t < self.dedupe_s}

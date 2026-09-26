@@ -76,6 +76,51 @@ assert [r["status"] for r in rows] == ["accepted", "duplicate", "rejected", "rej
 assert rows[2]["detail"] == "body is not valid JSON" and rows[3]["detail"] == "bad secret"
 print("service passed")
 
+# ---------------------------------------------------------------- session filter
+from datetime import datetime, timezone  # noqa: E402
+
+from orderflow.webhook import SessionFilter  # noqa: E402
+
+
+def utc(y, m, d, h, mi):
+    return datetime(y, m, d, h, mi, tzinfo=timezone.utc)
+
+
+ny = SessionFilter(["newyork"])                       # his LuxAlgo 13:00-22:00 UTC
+assert ny.allows(utc(2026, 1, 5, 13, 0)) and ny.allows(utc(2026, 1, 5, 21, 59))
+assert not ny.allows(utc(2026, 1, 5, 12, 59)) and not ny.allows(utc(2026, 1, 5, 22, 0))
+ld = SessionFilter(["london"])
+assert ld.allows(utc(2026, 1, 5, 7, 0)) and not ld.allows(utc(2026, 1, 5, 16, 0))
+rth = SessionFilter(["ny_rth"])                       # 08:30-15:00 Chicago, DST-aware
+assert rth.allows(utc(2026, 1, 5, 14, 30)) and not rth.allows(utc(2026, 1, 5, 14, 29))   # CST: 08:30 = 14:30 UTC
+assert rth.allows(utc(2026, 7, 6, 13, 30)) and not rth.allows(utc(2026, 7, 6, 13, 29))   # CDT: 08:30 = 13:30 UTC
+over = SessionFilter(["22:00-02:00@UTC"])             # crosses midnight
+assert over.allows(utc(2026, 1, 5, 23, 0)) and over.allows(utc(2026, 1, 6, 1, 59))
+assert not over.allows(utc(2026, 1, 6, 2, 0))
+both = SessionFilter(["asia", "newyork"])
+assert both.allows(utc(2026, 1, 5, 3, 0)) and both.allows(utc(2026, 1, 5, 15, 0))
+assert not both.allows(utc(2026, 1, 5, 10, 0))
+for bad in ("mars", "25:00-26:00@UTC", "09:00-10:00@Not/AZone"):
+    try:
+        SessionFilter([bad])
+        raise AssertionError(f"should reject {bad}")
+    except ValueError:
+        pass
+
+clock = {"now": utc(2026, 1, 5, 10, 0)}               # 04:00 CT: outside ny_rth
+got2 = []
+svc2 = WebhookService(SECRET, got2.append, Journal(os.path.join(d, "sess.csv")), ALLOWED, 2.0,
+                      sessions=rth, clock=lambda: clock["now"])
+code, text = svc2.handle(body(symbol="MNQ", action="buy", price=25000, stop_points=40, id="s1"))
+assert code == 200 and text.startswith("outside session") and not got2
+assert svc2.handle(body(symbol="MNQ", action="flat", id="s2"))[1] == "accepted"   # flat always passes
+clock["now"] = utc(2026, 1, 5, 15, 0)                 # 09:00 CT: inside
+assert svc2.handle(body(symbol="MNQ", action="buy", price=25000, stop_points=40, id="s3"))[1] == "accepted"
+assert [g.alert_id for g in got2] == ["s2", "s3"]
+srows = list(csv.DictReader(open(os.path.join(d, "sess.csv"))))
+assert srows[0]["status"] == "rejected" and "outside session (allowed: ny_rth)" in srows[0]["detail"]
+print("session filter passed")
+
 # ---------------------------------------------------------------- end to end over HTTP
 logs = []
 dry = DryRunExecutor(INSTRUMENTS, 100_000, log=logs.append)
