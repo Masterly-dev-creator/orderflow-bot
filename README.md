@@ -55,7 +55,8 @@ Databento data is licensed — don't commit or redistribute it.
 ## Forward testing L2 with TradingView (current workflow)
 
 1. One-time: `winget install --id Cloudflare.cloudflared`
-2. Start the bot (dry run: logs orders, sends nothing):
+2. Start the bot (dry run: logs orders, sends nothing): **double-click `start_bot_ny.bat`**
+   (New York session filter built in), or from a command prompt:
    ```bat
    start_bot.bat -Sessions ny_rth
    ```
