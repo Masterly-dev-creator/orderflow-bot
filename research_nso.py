@@ -81,6 +81,18 @@ PERIODS = {
                   date(2024, 11, 29), date(2024, 12, 24), date(2024, 12, 25)},
         excl=_weeks(2024, 3, 11) | _weeks(2024, 6, 10) | _weeks(2024, 9, 9) | _weeks(2024, 12, 9),
         m1=("2023-12-01", "2025-01-01"), d1=("2023-01-01", "2025-01-01"), gex=False, fut=lambda d: None),
+    # FINAL confirmation of the two best 2024 exploratory leads (pre-registered
+    # before any 2023 data was loaded): L1 = inverse ORB with the VWAP 2 SD band
+    # reached at the extreme (s2_his, variant "inverse_band"); L2 = his exact
+    # band rule (s1_his_band). Same pass bar. If both fail, the search closes.
+    "2023": dict(
+        A=date(2023, 1, 3), B=date(2023, 12, 29), warm=date(2022, 12, 1),
+        holidays={date(2023, 1, 2), date(2023, 1, 16), date(2023, 2, 20), date(2023, 4, 7), date(2023, 5, 29),
+                  date(2023, 6, 19), date(2023, 7, 3), date(2023, 7, 4), date(2023, 9, 4), date(2023, 11, 23),
+                  date(2023, 11, 24), date(2023, 12, 25)},
+        excl=_weeks(2023, 3, 6) | _weeks(2023, 6, 12) | _weeks(2023, 9, 11) | _weeks(2023, 12, 11),
+        m1=("2022-12-01", "2024-01-01"), d1=("2022-01-01", "2024-01-01"), gex=False, leads=True,
+        fut=lambda d: None),
 }
 P = PERIODS["2026"]
 A, B, HOLIDAYS, EXCL = P["A"], P["B"], P["holidays"], P["excl"]
@@ -229,32 +241,40 @@ class Ctx:
         return any(abs(px - L) <= self.zone for L in self.levels)
 
 
-def sized(entry, stop, target):
-    sp = round(abs(entry - stop) / TICK) * TICK
+def sized(entry, stop, target, cfg=CFG):
+    sp = round(abs(entry - stop) / cfg.tick_size) * cfg.tick_size
     if sp <= 0:
         return None
-    n = min(int(300 // (sp * CFG.point_value)), 10)
+    n = min(int(300 // (sp * cfg.point_value)), 10)
     if n <= 0:
         return None
     d = 1 if target > entry else -1
-    tp = round(abs(target - entry) / TICK) * TICK
-    return RiskPlan(d, entry, entry - d * sp, entry + d * tp, sp, tp, n, n * sp * CFG.point_value, 0.0, 1.0)
+    tp = round(abs(target - entry) / cfg.tick_size) * cfg.tick_size
+    return RiskPlan(d, entry, entry - d * sp, entry + d * tp, sp, tp, n, n * sp * cfg.point_value, 0.0, 1.0)
 
 
-def run_bars(bars, signal_fn, max_trades):
+LIMIT = None                  # --limit N: first N sessions only (sanity checks)
+
+# Exploratory signal filter: when set, run_bars drops any signal for which
+# SIG_FILTER(close_ts, dirn) is False. None for every pre-registered run.
+SIG_FILTER = None
+
+
+def run_bars(bars, signal_fn, max_trades, cfg=CFG):
     """Generic bar loop: signal_fn(i, bar, state) -> (dirn, stop, target, tag) or None,
     evaluated at bar close; fill at the next bar open; flat at 14:55. `target`
-    is a price, or ("R", k) = k x the risk measured from the ACTUAL fill."""
-    m = BracketManager(CFG, 1, 0.75)
+    is a price, or ("R", k) = k x the risk measured from the ACTUAL fill.
+    `cfg` = the instrument traded (MNQ by default; MES for the SMT lagger)."""
+    m = BracketManager(cfg, 1, 0.75)
     pending, n, state = None, 0, {}
     for i, b in enumerate(bars):
         ts, o, h, l, c, v = b
         if pending is not None:
             dirn, stop, tgt, tag = pending
-            entry = o + dirn * TICK
+            entry = o + dirn * cfg.tick_size
             if isinstance(tgt, tuple):
                 tgt = entry + dirn * tgt[1] * abs(entry - stop)
-            plan = sized(entry, stop, tgt)
+            plan = sized(entry, stop, tgt, cfg)
             if plan is not None and (tgt - entry) * dirn > 0 and (entry - stop) * dirn > 0:
                 m.fill_now(dirn, plan, o, ts, tag)
                 n += 1
@@ -265,7 +285,7 @@ def run_bars(bars, signal_fn, max_trades):
             break
         if m.flat and n < max_trades:
             s = signal_fn(i, b, state)
-            if s:
+            if s and (SIG_FILTER is None or SIG_FILTER(ts + MIN, s[0])):
                 pending = s
     if m.position is not None:
         m.flatten(bars[-1][4], bars[-1][0])
@@ -503,6 +523,30 @@ def _vwap_series(bars):
     return out
 
 
+HIS_MULTS = (1.28, 2.01, 2.51, 3.09)   # his "VWAP Stdev Bands v2 Mod" inputs (Ep. 6 at 0:50)
+
+
+def _globex_vwap(cx: "Ctx", bars):
+    """His anchoring: VWAP and stdev accumulated from the 17:00 CT Globex open
+    (previous calendar day), reported for each RTH bar in `bars` as
+    (vwap, sd, atr14). Mirrors how his TradingView bands reset each session."""
+    pre = window(cx.nq, cx.nq_i, ct(cx.prev, "17:00"), bars[0][0]) if bars else []
+    pv = vv = p2 = 0.0
+    for b in pre:
+        tp = (b[2] + b[3] + b[4]) / 3
+        pv, vv, p2 = pv + tp * b[5], vv + b[5], p2 + tp * tp * b[5]
+    rng = [b[2] - b[3] for b in pre[-14:]]
+    out = []
+    for b in bars:
+        tp = (b[2] + b[3] + b[4]) / 3
+        pv, vv, p2 = pv + tp * b[5], vv + b[5], p2 + tp * tp * b[5]
+        vw = pv / vv if vv else b[4]
+        sd = max(0.0, p2 / vv - vw * vw) ** 0.5 if vv else 0.0
+        rng.append(b[2] - b[3])
+        out.append((vw, sd, st.mean(rng[-14:])))
+    return out, pre
+
+
 def s1_es_lead(cx: "Ctx", variant: str = ""):
     """S1 band-reversal setup detected on MES (same state machine as s1, ES
     bands); when it triggers, fade MNQ at the next open even if NQ has not
@@ -580,6 +624,7 @@ def s2_his(cx: "Ctx", variant: str):
     es_orb = window(cx.es, cx.es_i, ct(cx.d, "08:30"), ct(cx.d, "08:45"))
     es_hi, es_lo = (max(b[2] for b in es_orb), min(b[3] for b in es_orb)) if es_orb else (None, None)
     vws = _vwap_series(bars)
+    gvws = _globex_vwap(cx, bars)[0] if variant == "inverse_band_faithful" else None
     pv = sum((b[2] + b[3] + b[4]) / 3 * b[5] for b in orb)
     vv = sum(b[5] for b in orb)
     vwap845 = pv / vv if vv else orb[-1][4]
@@ -607,6 +652,15 @@ def s2_his(cx: "Ctx", variant: str):
                 if not back:
                     continue
                 s["done"] = True
+                if variant == "inverse_band_faithful":     # his bands: Globex VWAP, 2nd band 2.01 SD
+                    vw, sd, _ = gvws[i]
+                    mult = HIS_MULTS[1]
+                else:
+                    vw, sd, _ = vws[i]
+                    mult = 2.0
+                band_hit = k["ext"] >= vw + mult * sd if side < 0 else k["ext"] <= vw - mult * sd
+                if variant.startswith("inverse_band") and not band_hit:
+                    return None
                 if variant == "smt":
                     seg = window(cx.es, cx.es_i, k["t0"], close_ts)
                     es_broke = bool(seg) and es_hi is not None and (
@@ -617,10 +671,11 @@ def s2_his(cx: "Ctx", variant: str):
                 target = lo if side < 0 else hi
                 if abs(target - c) < abs(c - stop):
                     return None
-                vw, sd, _ = vws[i]
-                band = "band" if (k["ext"] >= vw + 2 * sd if side < 0 else k["ext"] <= vw - 2 * sd) else "noband"
+                band = "band" if band_hit else "noband"
                 return side, stop, target, f"inverse:{band}|{reg}"
             return None
+        if variant.startswith("inverse_band"):
+            return None                                # L1: inverse-mode trades only
         # trending day: tested S2 predictive / standard logic, daily+4h direction
         if (orb[-1][4] - vwap845) * tr > 0:
             if tr > 0 and l <= lo + 2 * TICK:
@@ -643,6 +698,240 @@ def s2_his(cx: "Ctx", variant: str):
             return tr, mid, ("R", 2.0), f"standard|{reg}"
         return None
     return run_bars(bars, sig, 1)
+
+
+# ---------------------------------------------------------------- EXPLORATORY from his videos / notes
+# Sources: Trading Framework Ep. 5 (divergences), Ep. 6 (VWAP bands), the ORB
+# video, the RSI/Stochastics stream clip, and his written chart guide.
+
+def rsi_wilder(closes, n=14):
+    """Standard (TradingView default) RSI: Wilder / RMA smoothing."""
+    out, ag, al = [], None, None
+    for i in range(len(closes)):
+        if i == 0:
+            out.append(None)
+            continue
+        ch = closes[i] - closes[i - 1]
+        g, l = max(ch, 0.0), max(-ch, 0.0)
+        if i <= n:
+            ag, al = (ag or 0) + g / n, (al or 0) + l / n
+            out.append(None if i < n else (100.0 if al == 0 else 100 - 100 / (1 + ag / al)))
+            continue
+        ag, al = (ag * (n - 1) + g) / n, (al * (n - 1) + l) / n
+        out.append(100.0 if al == 0 else 100 - 100 / (1 + ag / al))
+    return out
+
+
+def his_filter(cx, kind):
+    """His rules as a signal filter (kind: 'stoch', 'rsi15'):
+      stoch: never long when the 9-min Stochastic RSI (3,3,14,14) %K is
+             overbought (> 80), never short when oversold (< 20); and only
+             short when the 3- AND 5-min %K are overbought (>= 80), only long
+             when both are oversold (<= 20).
+      rsi15: no shorts while 15-min RSI(14) >= 65, no longs while <= 35."""
+    def f(ts, dirn):
+        if kind == "stoch":
+            k9, k5, k3 = (asof(cx.srsi[m], ts) for m in (9, 5, 3))
+            if None in (k9, k5, k3):
+                return False
+            if (dirn > 0 and k9 > 80) or (dirn < 0 and k9 < 20):
+                return False
+            return (k5 >= 80 and k3 >= 80) if dirn < 0 else (k5 <= 20 and k3 <= 20)
+        r = asof(cx.rsi15, ts)
+        return r is None or not ((dirn < 0 and r >= 65) or (dirn > 0 and r <= 35))
+    return f
+
+
+def with_filter(fn, kind):
+    """Run a pre-registered strategy unchanged, dropping signals his filter rejects."""
+    def g(cx, variant):
+        global SIG_FILTER
+        SIG_FILTER = his_filter(cx, kind)
+        try:
+            return fn(cx, "primary")
+        finally:
+            SIG_FILTER = None
+    return g
+
+
+def s1_his_band(cx: "Ctx", variant: str = ""):
+    """His exact band entry (Ep. 6 + written guide): bands at 1/2/3 SD. After
+    the NY open, the side's bands must be 'destroyed': price has reached the
+    3rd band and spent >= 10 one-minute closes between the 1st and 3rd band.
+    Then a 1-min close back inside the 1st band, then a retest of the 1st band
+    (touch, close back inside) -> fade toward VWAP at the next open. SL = the
+    1st band + 1 x ATR(14, 1-min) beyond it; TP = VWAP; skip if < 1R; the
+    extreme must sit in a key zone; 09:00-14:30; max 3/day.
+    variant "faithful": HIS settings -- VWAP anchored at the 17:00 CT Globex
+    open, bands 1.28 / 2.51 SD as his 1st / 3rd band (HIS_MULTS), and the
+    overnight session counts toward 'destroying' them (Ep. 6)."""
+    bars = window(cx.nq, cx.nq_i, ct(cx.d, "08:30"), ct(cx.d, "15:00"))
+    if variant == "faithful":
+        vws, pre = _globex_vwap(cx, bars)
+        m1, m3 = HIS_MULTS[0], HIS_MULTS[2]
+    else:
+        vws, pre = _vwap_series(bars), []
+        m1, m3 = 1.0, 3.0
+
+    def update(k, side, vw, sd, h, l, c):
+        """Band-state bookkeeping for one bar; returns (1st band, inside?)."""
+        if side < 0:
+            b1, b3 = vw + m1 * sd, vw + m3 * sd
+            k["hit3"] |= h >= b3 and sd > 0
+            if b1 <= c <= b3:
+                k["dance"] += 1
+            k["ext"] = h if k["ext"] is None else max(k["ext"], h)
+            return b1, c < b1
+        b1, b3 = vw - m1 * sd, vw - m3 * sd
+        k["hit3"] |= l <= b3 and sd > 0
+        if b3 <= c <= b1:
+            k["dance"] += 1
+        k["ext"] = l if k["ext"] is None else min(k["ext"], l)
+        return b1, c > b1
+
+    init = {}
+    if pre:                                    # faithful: overnight bars build the state
+        pv = vv = p2 = 0.0
+        for side in (-1, 1):
+            init[side] = {"hit3": False, "dance": 0, "ext": None, "back": False}
+        for pb in pre:
+            tp = (pb[2] + pb[3] + pb[4]) / 3
+            pv, vv, p2 = pv + tp * pb[5], vv + pb[5], p2 + tp * tp * pb[5]
+            vw_ = pv / vv if vv else pb[4]
+            sd_ = max(0.0, p2 / vv - vw_ * vw_) ** 0.5 if vv else 0.0
+            for side in (-1, 1):
+                update(init[side], side, vw_, sd_, pb[2], pb[3], pb[4])
+
+    def sig(i, b, s):
+        ts, o, h, l, c, v = b
+        vw, sd, atr = vws[i]
+        hm = datetime.fromtimestamp(ts / NS, CT).strftime("%H:%M")
+        if not s and init:
+            s.update({side: dict(v_) for side, v_ in init.items()})
+        for side in (-1, 1):                               # -1: upper bands -> short
+            k = s.setdefault(side, {"hit3": False, "dance": 0, "ext": None, "back": False})
+            b1, inside = update(k, side, vw, sd, h, l, c)
+            if not ("09:00" <= hm <= "14:30") or not (k["hit3"] and k["dance"] >= 10):
+                continue
+            if not k["back"]:
+                k["back"] = inside
+                continue
+            touch = h >= b1 - TICK if side < 0 else l <= b1 + TICK
+            if touch and inside:
+                s[side] = {"hit3": False, "dance": 0, "ext": None, "back": False}
+                if not cx.in_zone(k["ext"]):
+                    continue
+                stop = b1 + atr if side < 0 else b1 - atr
+                if (stop - c) * side >= 0 or abs(vw - c) < abs(c - stop):
+                    continue
+                return side, stop, vw, f"his_band|{cx.regime(ts + MIN) or '?'}"
+        return None
+    return run_bars(bars, sig, 3)
+
+
+def s2_es_retest(cx: "Ctx", variant: str = ""):
+    """ORB video: on a standard (trend) day, NQ closes beyond its 08:30-08:44
+    range in the 15-min trend direction and stays out; when ES retests its
+    own range edge and holds (touch within 2 ticks, closes back outside)
+    while NQ is still beyond its edge -> enter MNQ at the next open; SL 2
+    ticks back inside NQ's edge (back inside invalidates); TP 2R; one/day."""
+    bars = window(cx.nq, cx.nq_i, ct(cx.d, "08:30"), ct(cx.d, "15:00"))
+    orb = [b for b in bars if b[0] < ct(cx.d, "08:45")]
+    es_orb = window(cx.es, cx.es_i, ct(cx.d, "08:30"), ct(cx.d, "08:45"))
+    if len(orb) < 10 or len(es_orb) < 10:
+        return []
+    hi, lo = max(b[2] for b in orb), min(b[3] for b in orb)
+    ehi, elo = max(b[2] for b in es_orb), min(b[3] for b in es_orb)
+    tr = asof(cx.trend15, ct(cx.d, "08:45")) or 0
+    if not tr:
+        return []
+    es_bar = {b[0]: b for b in window(cx.es, cx.es_i, ct(cx.d, "08:45"), ct(cx.d, "11:00"))}
+
+    def sig(i, b, s):
+        ts, o, h, l, c, v = b
+        hm = datetime.fromtimestamp(ts / NS, CT).strftime("%H:%M")
+        if not ("08:45" <= hm < "11:00") or s.get("done"):
+            return None
+        nq_out = c > hi if tr > 0 else c < lo
+        if not s.get("armed"):
+            s["armed"] = nq_out
+            return None
+        e = es_bar.get(ts)
+        if e is None or not nq_out:
+            return None
+        es_retest = (e[3] <= ehi + 2 * TICK and e[4] > ehi) if tr > 0 else (e[2] >= elo - 2 * TICK and e[4] < elo)
+        if es_retest:
+            s["done"] = True
+            stop = hi - 2 * TICK if tr > 0 else lo + 2 * TICK
+            return tr, stop, ("R", 2.0), f"es_retest|{cx.regime(ts + MIN) or '?'}"
+        return None
+    return run_bars(bars, sig, 1)
+
+
+def s3_lagger(cx: "Ctx", variant: str = ""):
+    """Ep. 5: same SMT detection as s3 (session / prior-NY levels, 3-min,
+    08:30-11:30, leader's close back through its level) but (a) trade the
+    LAGGING index -- the one that did not take the level -- with the stop 2
+    ticks beyond ITS level (the divergence invalidation), and (b) only in the
+    direction of the higher-timeframe trend (daily and 4-hour structure
+    agree). TP 2R; max 2/day per instrument."""
+    d, p = cx.d, cx.prev
+    htf = asof(cx.daily_tr, ct(d, "08:30")) or 0
+    if htf == 0 or htf != (asof(cx.h4_tr, ct(d, "08:30")) or 0):
+        return []
+
+    def lv(recs, idx):
+        segs = {"asia": window(recs, idx, ct(p, "17:00"), ct(d, "02:00")),
+                "london": window(recs, idx, ct(d, "02:00"), ct(d, "07:30")),
+                "ny": window(recs, idx, ct(p, "08:30"), ct(p, "15:00"))}
+        return {k: (max(r[2] for r in v), min(r[3] for r in v)) for k, v in segs.items() if v}
+    Lnq, Les = lv(cx.nq, cx.nq_i), lv(cx.es, cx.es_i)
+    keys = [k for k in Lnq if k in Les]
+    nq3 = resample(window(cx.nq, cx.nq_i, ct(d, "08:30"), ct(d, "15:00")), 3)
+    es3 = {b[0]: b for b in resample(window(cx.es, cx.es_i, ct(d, "08:30"), ct(d, "15:00")), 3)}
+    sig_nq, sig_es, seen = {}, {}, set()
+    ext = {"nq_hi": -1e18, "nq_lo": 1e18, "es_hi": -1e18, "es_lo": 1e18}
+    for b in nq3:
+        e = es3.get(b[0])
+        if e is None:
+            continue
+        ext["nq_hi"], ext["nq_lo"] = max(ext["nq_hi"], b[2]), min(ext["nq_lo"], b[3])
+        ext["es_hi"], ext["es_lo"] = max(ext["es_hi"], e[2]), min(ext["es_lo"], e[3])
+        if not ("08:30" <= datetime.fromtimestamp(b[0] / NS, CT).strftime("%H:%M") < "11:30"):
+            continue
+        close_ts = b[0] + 3 * MIN
+        for k in keys:
+            for side in (-1, 1):
+                if side != htf or (k, side) in seen:
+                    continue
+                j = 0 if side < 0 else 1
+                ln, le = Lnq[k][j], Les[k][j]
+                nq_sw = ext["nq_hi"] > ln if side < 0 else ext["nq_lo"] < ln
+                es_sw = ext["es_hi"] > le if side < 0 else ext["es_lo"] < le
+                if nq_sw == es_sw:
+                    continue
+                lead_c, lead_l = (b[4], ln) if nq_sw else (e[4], le)
+                if not (lead_c < lead_l if side < 0 else lead_c > lead_l):
+                    continue
+                seen.add((k, side))
+                if nq_sw:          # NQ led -> trade the lagger, ES, stop at ES's level
+                    sig_es[close_ts] = (side, le + 2 * TICK if side < 0 else le - 2 * TICK, k)
+                else:              # ES led -> trade NQ, stop at NQ's level
+                    sig_nq[close_ts] = (side, ln + 2 * TICK if side < 0 else ln - 2 * TICK, k)
+
+    def make(sigs):
+        def sig(i, bar, s):
+            x = sigs.get(bar[0] + MIN)
+            if x is None:
+                return None
+            side, stop, k = x
+            if (stop - bar[4]) * side >= 0:
+                return None
+            return side, stop, ("R", 2.0), f"lagger:{k}|{cx.regime(bar[0] + MIN) or '?'}"
+        return sig
+    one_nq = window(cx.nq, cx.nq_i, ct(d, "08:30"), ct(d, "15:00"))
+    one_es = window(cx.es, cx.es_i, ct(d, "08:30"), ct(d, "15:00"))
+    return run_bars(one_nq, make(sig_nq), 2) + run_bars(one_es, make(sig_es), 2, cfg=INSTRUMENTS["MES"])
 
 
 # ---------------------------------------------------------------- reporting
@@ -714,15 +1003,38 @@ def main() -> None:
             h1r[dd] = [b[2] - b[3] for b in h1]
     daily_tr = structure_trend([(t, o, h, l, c, 0) for t, o, h, l, c in daily], minutes=1440)
     h4_tr = structure_trend(resample(nq, 240), minutes=240)
-    if P["gex"]:
+    # his oscillators: Stochastic RSI (3,3,14,14) %K on 3/5/9-min; RSI(14) on 15-min
+    from research_framework import stoch_rsi
+    srsi = {}
+    for mins in (3, 5, 9):
+        bm = resample(nq, mins)
+        k, _ = stoch_rsi([b[4] for b in bm])
+        srsi[mins] = [(bm[i][0] + mins * MIN, x) for i, x in enumerate(k) if x is not None]
+    rsi15 = [(b15[i][0] + 15 * MIN, r) for i, r in enumerate(rsi_wilder([b[4] for b in b15])) if r is not None]
+    if P.get("leads"):   # final confirmation: the two leads (+ his exact-settings versions)
+        variants = {"L1": ("primary", "faithful"), "L2": ("primary", "faithful")}
+    elif P["gex"]:
         variants = {"S1": ("primary", "veto", "rsi"), "S2": ("primary", "es_confirm"), "S3": ("primary", "veto")}
     else:   # confirmation: primaries unchanged + labeled exploratory variants
-        variants = {"S1": ("primary", "es_lead"), "S2": ("primary", "his", "his_smt")}
+        variants = {"S1": ("primary", "es_lead", "his_band", "stoch", "rsi15"),
+                    "S2": ("primary", "his", "his_smt", "es_retest", "stoch", "rsi15"),
+                    "S3": ("primary", "lagger")}
     fns = {"S1": s1, "S2": s2, "S3": s3}
     special = {("S1", "es_lead"): lambda cx: s1_es_lead(cx),
-               ("S2", "his"): lambda cx: s2_his(cx, ""), ("S2", "his_smt"): lambda cx: s2_his(cx, "smt")}
+               ("S1", "his_band"): lambda cx: s1_his_band(cx),
+               ("S1", "stoch"): lambda cx: with_filter(s1, "stoch")(cx, ""),
+               ("S1", "rsi15"): lambda cx: with_filter(s1, "rsi15")(cx, ""),
+               ("S2", "his"): lambda cx: s2_his(cx, ""), ("S2", "his_smt"): lambda cx: s2_his(cx, "smt"),
+               ("S2", "es_retest"): lambda cx: s2_es_retest(cx),
+               ("S2", "stoch"): lambda cx: with_filter(s2, "stoch")(cx, ""),
+               ("S2", "rsi15"): lambda cx: with_filter(s2, "rsi15")(cx, ""),
+               ("S3", "lagger"): lambda cx: s3_lagger(cx),
+               ("L1", "primary"): lambda cx: s2_his(cx, "inverse_band"),
+               ("L2", "primary"): lambda cx: s1_his_band(cx),
+               ("L1", "faithful"): lambda cx: s2_his(cx, "inverse_band_faithful"),
+               ("L2", "faithful"): lambda cx: s1_his_band(cx, "faithful")}
     out = {(s, v): {} for s, vs in variants.items() for v in vs}
-    for d, prev, fut in sessions():
+    for d, prev, fut in list(sessions())[:LIMIT]:
         if len(window(nq, nq_i, ct(d, "08:30"), ct(d, "15:00"))) < 300:
             print(f"{d}: skipped (no data)")
             continue
@@ -740,6 +1052,7 @@ def main() -> None:
         cx = Ctx(d, prev, nq, nq_i, es, es_i, daily, trend15, rsi5,
                  lambda t, R=regimes: R.get(t), st.median(prior_w) if len(prior_w) >= 10 else None)
         cx.daily_tr, cx.h4_tr = daily_tr, h4_tr
+        cx.srsi, cx.rsi15 = srsi, rsi15
         cx.h1_median = st.median(prior_h) if len(prior_h) >= 30 else None
         for s, vs in variants.items():
             for v in vs:
@@ -748,7 +1061,9 @@ def main() -> None:
         print(f"{d}: " + "  ".join(f"{s}/{v} {len(out[(s, v)][d.isoformat()])}" for s, v in out), flush=True)
 
     print(f"\n{len({k for r in out.values() for k in r})} sessions")
-    names = {"S1": "S1 VWAP-band reversal", "S2": "S2 ORB three-mode", "S3": "S3 ES/NQ SMT divergence"}
+    names = {"S1": "S1 VWAP-band reversal", "S2": "S2 ORB three-mode", "S3": "S3 ES/NQ SMT divergence",
+             "L1": "L1 inverse ORB + VWAP band hit (final confirmation)",
+             "L2": "L2 his exact band rule (final confirmation)"}
     verdicts = {}
     for s, vs in variants.items():
         print(f"\n{names[s]}")
@@ -772,13 +1087,16 @@ def main() -> None:
     print(f"\nVERDICTS ({'confirmation' if not P['gex'] else 'pre-registered'} bar, primaries only): "
           + "  ".join(f"{s} {v}" for s, v in verdicts.items()))
     if not P["gex"]:
-        print("(es_lead / his / his_smt are EXPLORATORY: labeled, no verdict; would need their own fresh test)")
+        print("(every non-primary line is EXPLORATORY: labeled, no verdict; S3 primary failed on 2026 and is "
+              "shown for information; any exploratory winner needs its own fresh test, e.g. on 2023)")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--cost", action="store_true")
     ap.add_argument("--period", choices=sorted(PERIODS), default="2026")
+    ap.add_argument("--limit", type=int, default=None, help="first N sessions only (sanity checks)")
     a = ap.parse_args()
     use_period(a.period)
+    LIMIT = a.limit
     cost() if a.cost else main()
