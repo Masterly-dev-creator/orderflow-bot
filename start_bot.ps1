@@ -96,6 +96,8 @@ try {
                         Write-Host ""
                         Write-Host "  TradingView webhook URL:  $url" -ForegroundColor Green
                         Write-Host "  (alert: condition = L2 script, 'Any alert() function call', Webhook URL = above)"
+                        try { Set-Clipboard -Value $url; Write-Host "  copied to the clipboard - paste it into the alert (Ctrl+V)" } catch {}
+                        [console]::Beep(880, 300)
                         Write-Host ""
                     }
                 }
