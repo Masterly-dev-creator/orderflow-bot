@@ -28,6 +28,7 @@ param(
     [string[]]$News = @(),
     [string]$Sessions = "",          # e.g. "ny_rth" or "london,newyork" (empty = accept all)
     [string]$Mt5Symbols = "",        # e.g. "MNQ=NDX100" (py mt5_check.py lists the names)
+    [double]$RiskUsd = 300,          # $ lost if the stop is hit
     [double]$DailyLossPct = 5,
     [double]$TotalLossPct = 10,
     [switch]$NoTunnel
@@ -62,7 +63,7 @@ $botArgs = @("-u", "run_webhook.py", "--execute", $Execute, "--account-size", "$
 foreach ($n in $News) { $botArgs += @("--news", $n) }
 if ($Sessions) { $botArgs += @("--sessions", $Sessions) }
 if ($Mt5Symbols) { $botArgs += @("--mt5-symbols", $Mt5Symbols) }
-$botArgs += @("--daily-loss-pct", "$DailyLossPct", "--total-loss-pct", "$TotalLossPct")
+$botArgs += @("--risk-usd", "$RiskUsd", "--daily-loss-pct", "$DailyLossPct", "--total-loss-pct", "$TotalLossPct")
 
 function Start-Bot {
     Start-Process -FilePath "py" -ArgumentList $botArgs -NoNewWindow -PassThru `
@@ -73,7 +74,7 @@ function Start-Tunnel {
         -NoNewWindow -PassThru -RedirectStandardOutput "logs\tunnel.out.log" -RedirectStandardError "logs\tunnel.log"
 }
 
-Write-Host "orderflow webhook bot  |  mode: $Execute  |  account: $AccountSize  |  port: $Port" -ForegroundColor Cyan
+Write-Host "orderflow webhook bot  |  mode: $Execute  |  account: $AccountSize  |  risk: `$$RiskUsd/trade  |  port: $Port" -ForegroundColor Cyan
 Write-Host "secret (paste into the TradingView script input): $env:TV_WEBHOOK_SECRET"
 $bot = Start-Bot
 $tunnel = if ($NoTunnel) { $null } else { Start-Tunnel }
