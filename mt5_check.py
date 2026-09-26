@@ -29,12 +29,13 @@ PATTERNS = {                     # substrings that identify each market's CFD
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbols", default="", help="mapping to test, e.g. MNQ=NDX100")
+    ap.add_argument("--path", default="", help="terminal64.exe to use when several MT5s are installed")
     ap.add_argument("--risk-usd", type=float, default=300.0)
     ap.add_argument("--stop-points", type=float, default=40.0)
     args = ap.parse_args()
 
     import MetaTrader5 as mt5  # noqa: N813
-    if not mt5.initialize():
+    if not mt5.initialize(**({"path": args.path} if args.path else {})):
         raise SystemExit(f"MT5 initialize failed: {mt5.last_error()} -- is the terminal open and logged in?")
     try:
         a, t = mt5.account_info(), mt5.terminal_info()

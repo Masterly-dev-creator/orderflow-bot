@@ -140,6 +140,7 @@ class MT5Executor:
 
     def __init__(self, instruments: dict[str, InstrumentConfig], symbols: dict[str, str] | None = None,
                  login: int | None = None, password: str | None = None, server: str | None = None,
+                 path: str | None = None,
                  magic: int = 770077, deviation_points: int = 20, mt5=None) -> None:
         if mt5 is None:
             import MetaTrader5 as mt5  # noqa: N813 -- Windows only
@@ -147,9 +148,12 @@ class MT5Executor:
         self.instruments = instruments
         self.symbols = symbols or FTMO_SYMBOLS
         self.magic, self.deviation = magic, deviation_points
-        kw = {k: v for k, v in (("login", login), ("password", password), ("server", server)) if v}
+        kw = {k: v for k, v in (("path", path), ("login", login), ("password", password), ("server", server)) if v}
         if not mt5.initialize(**kw):
             raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
+        acc = mt5.account_info()
+        print(f"MT5: connected to account {getattr(acc, 'login', '?')} on {getattr(acc, 'server', '?')} "
+              f"({getattr(acc, 'company', '?')})")
         self.missing = [s for s in self.symbols.values() if not mt5.symbol_select(s, True)]
         if self.missing:
             print(f"MT5: symbols not found on this server: {', '.join(self.missing)} "

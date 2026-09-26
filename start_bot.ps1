@@ -27,6 +27,7 @@ param(
     [int]$Port = 8080,
     [string[]]$News = @(),
     [string]$Sessions = "",          # e.g. "ny_rth" or "london,newyork" (empty = accept all)
+    [string]$Mt5Path = "",           # terminal64.exe when several MT5s are installed
     [string]$Mt5Symbols = "",        # e.g. "MNQ=NDX100" (py mt5_check.py lists the names)
     [double]$RiskUsd = 300,          # $ lost if the stop is hit
     [double]$DailyLossPct = 5,
@@ -63,6 +64,7 @@ $botArgs = @("-u", "run_webhook.py", "--execute", $Execute, "--account-size", "$
 foreach ($n in $News) { $botArgs += @("--news", $n) }
 if ($Sessions) { $botArgs += @("--sessions", $Sessions) }
 if ($Mt5Symbols) { $botArgs += @("--mt5-symbols", $Mt5Symbols) }
+if ($Mt5Path) { $botArgs += @("--mt5-path", $Mt5Path) }
 $botArgs += @("--risk-usd", "$RiskUsd", "--daily-loss-pct", "$DailyLossPct", "--total-loss-pct", "$TotalLossPct")
 
 function Start-Bot {

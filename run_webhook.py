@@ -55,6 +55,8 @@ def main() -> None:
     ap.add_argument("--total-loss-pct", type=float, default=10.0)
     ap.add_argument("--news", action="append", default=[], help="blackout 'HH:MM[:min]' CT, repeatable")
     ap.add_argument("--no-weekend-flat", action="store_true")
+    ap.add_argument("--mt5-path", default="",
+                    help="terminal64.exe of the MT5 to use when several are installed (e.g. FTMO's)")
     ap.add_argument("--mt5-symbols", default="",
                     help="MT5 symbol names, e.g. 'MNQ=NDX100,MES=SPX500' (default: FTMO names)")
     ap.add_argument("--ibkr-port", type=int, default=7497)
@@ -88,10 +90,11 @@ def main() -> None:
         def make():
             login = os.environ.get("FTMO_LOGIN")
             return MT5Executor(INSTRUMENTS, mt5_symbols, login=int(login) if login else None,
-                               password=os.environ.get("FTMO_PASSWORD"), server=os.environ.get("FTMO_SERVER"))
+                               password=os.environ.get("FTMO_PASSWORD"), server=os.environ.get("FTMO_SERVER"),
+                               path=args.mt5_path or None)
     elif args.execute == "mt5":
         def make():
-            return MT5Executor(INSTRUMENTS, mt5_symbols)
+            return MT5Executor(INSTRUMENTS, mt5_symbols, path=args.mt5_path or None)
     else:
         def make():
             return IBKRExecutor(INSTRUMENTS, port=args.ibkr_port)

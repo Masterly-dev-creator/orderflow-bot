@@ -144,6 +144,9 @@ fake2 = FakeMT5()
 fake2.symbol_select = lambda s, on: s != "SPX500"
 ex2 = MT5Executor(INSTRUMENTS, m, mt5=fake2)
 assert fake2.init_kw == {} and ex2.missing == ["SPX500"]
+fake3 = FakeMT5()
+MT5Executor(INSTRUMENTS, mt5=fake3, path=r"C:\FTMO\terminal64.exe")
+assert fake3.init_kw == {"path": r"C:\FTMO\terminal64.exe"}     # picks the terminal when several are installed
 ex2.open_bracket(BracketRequest("MNQ", 1, 300, 40.0, 60.0, 24500.0))
 assert fake2.sent[-1]["symbol"] == "NDX100"
 print("MT5 executor passed")

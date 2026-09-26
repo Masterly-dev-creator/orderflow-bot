@@ -69,14 +69,16 @@ Databento data is licensed — don't commit or redistribute it.
      Webhook URL = the printed URL.
 4. Weekly: `py score_journal.py` → trades, win %, avg R, net $, max drawdown
    (alerts too recent for Databento's historical feed show as "pending").
-5. Decide after ~30 trades. If it holds up, move to the FTMO Free Trial:
-   `start_bot.bat -Execute ftmo -AccountSize 100000 -Sessions ny_rth -News "07:30:3"`
-   (install `MetaTrader5`, set the FTMO env vars, check FTMO's symbol names in MT5).
-   **Other MT5 prop firms (e.g. FundedNext):** log in to the firm's MT5 terminal yourself,
-   switch on Algo Trading, run `py mt5_check.py` (read-only: account, algo-trading status,
-   the firm's symbol names and a sample $300 sizing), then
-   `start_bot.bat -Execute mt5 -AccountSize <size> -Mt5Symbols "MNQ=<name>" -DailyLossPct <firm %> -TotalLossPct <firm %> -Sessions ny_rth`.
-   No password is given to the bot; it trades whatever account the terminal is logged into.
+5. **FTMO trial ($25k):** install MetaTrader 5 from the FTMO client area, log in to the trial
+   in it yourself, switch on Algo Trading (and Tools → Options → Expert Advisors → Allow
+   algorithmic trading), check it with
+   `py mt5_check.py --path "C:\Program Files\FTMO MetaTrader 5\terminal64.exe" --symbols MNQ=US100.cash --risk-usd 175`
+   (read-only: account, algo-trading permission, symbol names, sizing), then double-click
+   **`start_bot_ftmo.bat`** ($175 risk, 5% / 10% guard, `ny_rth`). No password is given to the
+   bot; it trades whatever account that terminal is logged into, and `-Mt5Path` picks the
+   terminal when several MT5s are installed.
+   Other MT5 firms work the same way (`-Execute mt5 -Mt5Symbols "MNQ=<name>"`) **if they allow
+   Expert Advisors** — FundedNext does not.
 
 Notes: the free quick-tunnel URL changes when the tunnel restarts — update the alert
 (a named Cloudflare tunnel gives a permanent URL). The Pine script mirrors the tested Python
