@@ -1,0 +1,9 @@
+# core: data, order book / footprint engine, GEX, research scripts
+databento>=0.86
+sortedcontainers>=2.4
+numpy>=2.0
+pandas>=2.2
+
+# optional, only for live execution (install the one you use)
+# MetaTrader5      # FTMO / any MT5 broker (Windows, terminal running)
+# ib_async         # Interactive Brokers (TWS or IB Gateway)
