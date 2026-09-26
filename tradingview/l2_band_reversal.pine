@@ -1,0 +1,169 @@
+//@version=5
+// L2 "band reversal" -- the one rule that stayed positive in both
+// confirmation years (2024: +0.12R / 43 trades, 2023: +0.37R / 34 trades) but
+// did NOT pass the pre-registered bar. Use it for FORWARD PAPER TESTING only.
+//
+// Mirrors research_nso.py s1_his_band (defaults = the tested version):
+//   bands   VWAP anchored at 08:30 CT, +/- 1 / 3 stdev (1st / 3rd band)
+//   armed   price reached the 3rd band AND >= 10 one-minute closes between
+//           the 1st and 3rd band (the bands are "destroyed")
+//   signal  a close back inside the 1st band, then a retest bar that touches
+//           the 1st band and closes back inside it -> fade toward VWAP
+//   stop    1st band +/- ATR (mean 1-min range, 14)     target  VWAP
+//   filters extreme inside a key zone (prior-day / prior-week RTH high-low,
+//           daily EMA 100 / 200, each +/- 0.10 x daily ATR 14); skip if
+//           target < 1R; 09:00-14:30 CT; max 3 signals per day
+// Known small differences from the Python test: TradingView daily bars are
+// session-based (Python used UTC daily bars) and the 1-min ATR can include
+// pre-08:30 bars (Python started at 08:30). NOT yet run inside TradingView:
+// add it to a chart and compare its labels with the journal before trusting it.
+//
+// Use on a 1-minute NQ / MNQ chart. Create ONE alert: condition = this
+// script, "Any alert() function call", webhook URL = your tunnel's /tv URL.
+indicator("L2 band reversal (webhook)", overlay = true, max_labels_count = 100)
+
+secret   = input.string("", "Webhook secret (TV_WEBHOOK_SECRET)")
+sym      = input.string("MNQ", "Symbol to trade (MNQ / MES)")
+anchorH  = input.int(8, "VWAP anchor hour (CT)")
+anchorM  = input.int(30, "VWAP anchor minute (CT)")
+m1       = input.float(1.0, "1st band (stdev)")
+m3       = input.float(3.0, "3rd band (stdev)")
+minDance = input.int(10, "Closes between 1st and 3rd band to arm")
+zoneMult = input.float(0.10, "Key-zone half-width (x daily ATR)")
+maxDay   = input.int(3, "Max signals per day")
+
+tz = "America/Chicago"
+hm = hour(time, tz) * 100 + minute(time, tz)
+anchorHm = anchorH * 100 + anchorM
+dom = dayofmonth(time, tz)
+isNewAnchor = hm >= anchorHm and (hm[1] < anchorHm or dom != dom[1])
+inRth = hm >= 830 and hm < 1500
+window = hm >= 900 and hm <= 1430
+
+// ---- anchored VWAP + volume-weighted stdev of the typical price
+var float pv = na
+var float vv = na
+var float p2 = na
+if isNewAnchor
+    pv := 0.0
+    vv := 0.0
+    p2 := 0.0
+if not na(pv)
+    pv += hlc3 * volume
+    vv += volume
+    p2 += hlc3 * hlc3 * volume
+vw = vv > 0 ? pv / vv : na
+sd = vv > 0 ? math.sqrt(math.max(0.0, p2 / vv - vw * vw)) : na
+atr1 = ta.sma(high - low, 14)
+
+// ---- key zones: prior-day / prior-week RTH high-low, daily EMA 100 / 200
+var float dHi = na
+var float dLo = na
+var float pdHi = na
+var float pdLo = na
+var float wHi = na
+var float wLo = na
+var float pwHi = na
+var float pwLo = na
+if isNewAnchor
+    pdHi := dHi
+    pdLo := dLo
+    dHi := na
+    dLo := na
+    if weekofyear(time, tz) != weekofyear(time[1], tz)
+        pwHi := wHi
+        pwLo := wLo
+        wHi := na
+        wLo := na
+if inRth
+    dHi := na(dHi) ? high : math.max(dHi, high)
+    dLo := na(dLo) ? low : math.min(dLo, low)
+    wHi := na(wHi) ? high : math.max(wHi, high)
+    wLo := na(wLo) ? low : math.min(wLo, low)
+[e100, e200, datr] = request.security(syminfo.tickerid, "D", [ta.ema(close, 100)[1], ta.ema(close, 200)[1], ta.sma(ta.tr(true), 14)[1]], lookahead = barmerge.lookahead_on)
+
+inZone(px) =>
+    zone = zoneMult * datr
+    levels = array.from(e100, e200, pdHi, pdLo, pwHi, pwLo)
+    ok = false
+    for L in levels
+        if not na(L) and math.abs(px - L) <= zone
+            ok := true
+    ok
+
+fire(side, stop, tgt) =>
+    msg = '{"secret": "' + secret + '", "symbol": "' + sym + '", "action": "' + (side < 0 ? "sell" : "buy") + '", "price": ' + str.tostring(close) + ', "stop": ' + str.tostring(stop) + ', "target": ' + str.tostring(tgt) + ', "id": "L2-' + str.tostring(time) + '-' + str.tostring(side) + '", "strategy": "L2_band_reversal"}'
+    alert(msg, alert.freq_once_per_bar_close)
+
+// ---- per-side state (u = upper bands -> shorts, d = lower bands -> longs)
+var bool uHit3 = false
+var int uDance = 0
+var float uExt = na
+var bool uBack = false
+var bool dHit3 = false
+var int dDance = 0
+var float dExt = na
+var bool dBack = false
+var int nDay = 0
+if isNewAnchor
+    uHit3 := false
+    uDance := 0
+    uExt := na
+    uBack := false
+    dHit3 := false
+    dDance := 0
+    dExt := na
+    dBack := false
+    nDay := 0
+
+if inRth and not na(sd) and sd > 0
+    // upper side -> short setups
+    ub1 = vw + m1 * sd
+    ub3 = vw + m3 * sd
+    uHit3 := uHit3 or high >= ub3
+    if close >= ub1 and close <= ub3
+        uDance += 1
+    uExt := na(uExt) ? high : math.max(uExt, high)
+    uInside = close < ub1
+    if window and uHit3 and uDance >= minDance
+        if not uBack
+            uBack := uInside
+        else if high >= ub1 - syminfo.mintick and uInside
+            ext = uExt
+            uHit3 := false
+            uDance := 0
+            uExt := na
+            uBack := false
+            stop = ub1 + atr1
+            if nDay < maxDay and inZone(ext) and stop > close and math.abs(vw - close) >= math.abs(stop - close)
+                nDay += 1
+                fire(-1, stop, vw)
+                label.new(bar_index, high, "L2 short", style = label.style_label_down, color = color.red, textcolor = color.white)
+    // lower side -> long setups
+    db1 = vw - m1 * sd
+    db3 = vw - m3 * sd
+    dHit3 := dHit3 or low <= db3
+    if close <= db1 and close >= db3
+        dDance += 1
+    dExt := na(dExt) ? low : math.min(dExt, low)
+    dInside = close > db1
+    if window and dHit3 and dDance >= minDance
+        if not dBack
+            dBack := dInside
+        else if low <= db1 + syminfo.mintick and dInside
+            ext = dExt
+            dHit3 := false
+            dDance := 0
+            dExt := na
+            dBack := false
+            stop = db1 - atr1
+            if nDay < maxDay and inZone(ext) and stop < close and math.abs(vw - close) >= math.abs(close - stop)
+                nDay += 1
+                fire(1, stop, vw)
+                label.new(bar_index, low, "L2 long", style = label.style_label_up, color = color.green, textcolor = color.white)
+
+plot(vw, "VWAP", color.orange)
+plot(vw + m1 * sd, "1st band +", color.new(color.red, 40))
+plot(vw - m1 * sd, "1st band -", color.new(color.green, 40))
+plot(vw + m3 * sd, "3rd band +", color.new(color.red, 70))
+plot(vw - m3 * sd, "3rd band -", color.new(color.green, 70))

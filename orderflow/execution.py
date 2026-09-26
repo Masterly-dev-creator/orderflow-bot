@@ -95,6 +95,44 @@ def cme_contract(dbn_symbol: str, current_year: int) -> tuple[str, str]:
     return root, f"{year}{month:02d}"
 
 
+# ---------------------------------------------------------------- dry run
+
+class DryRunExecutor:
+    """No broker: accepts every bracket, sizes it like IBKR would (contracts
+    from $ risk and the instrument's $/point), logs it, holds no position.
+    For testing the webhook -> guard -> execution pipeline end to end."""
+
+    def __init__(self, instruments: dict[str, InstrumentConfig], balance: float,
+                 log=print, max_contracts: int = 10) -> None:
+        self.instruments, self.balance = instruments, balance
+        self.log, self.max_contracts = log, max_contracts
+        self.orders: list[tuple[BracketRequest, BracketResult]] = []
+
+    def account(self) -> tuple[float, float]:
+        return self.balance, self.balance
+
+    def position(self, symbol: str) -> float:
+        return 0.0
+
+    def pump(self) -> None:
+        pass
+
+    def flatten(self, symbol: str) -> None:
+        self.log(f"[dry-run] flatten {symbol}")
+
+    def open_bracket(self, req: BracketRequest) -> BracketResult:
+        cfg = self.instruments[req.symbol]
+        per = req.stop_points * cfg.point_value
+        qty = min(int(req.risk // per), self.max_contracts) if per > 0 else 0
+        if qty <= 0:
+            return BracketResult(False, message=f"stop {req.stop_points} too wide for risk {req.risk:.2f}")
+        sl = round_to(req.ref_price - req.direction * req.stop_points, cfg.tick_size)
+        tp = round_to(req.ref_price + req.direction * req.target_points, cfg.tick_size)
+        r = BracketResult(True, qty, req.ref_price, sl, tp, f"dry{len(self.orders) + 1}")
+        self.orders.append((req, r))
+        return r
+
+
 # ---------------------------------------------------------------- MT5 / FTMO
 
 class MT5Executor:
