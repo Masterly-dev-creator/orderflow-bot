@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from orderflow.config import INSTRUMENTS
 from orderflow.core import CT
-from orderflow.execution import BracketRequest, BracketResult, MT5Executor, cme_contract, lots_for_risk
+from orderflow.execution import FTMO_SYMBOLS, BracketRequest, BracketResult, MT5Executor, cme_contract, lots_for_risk
 from orderflow.guard import PRAGUE, AccountGuard, GuardConfig
 from orderflow.live_exec import ExecutionWorker
 
@@ -128,6 +128,24 @@ n = len(fake.sent)
 ex.flatten("MNQ")
 assert len(fake.sent) == n + 1 and fake.sent[-1]["position"] == 9
 assert fake.sent[-1]["type"] == fake.ORDER_TYPE_SELL and fake.sent[-1]["price"] == 21000.00
+assert ex.missing == []
+# other MT5 firms (e.g. FundedNext): custom names, logged-in terminal, missing symbols reported
+from run_webhook import parse_symbol_map
+m = parse_symbol_map("mnq = NDX100, MES=SPX500")
+assert m["MNQ"] == "NDX100" and m["MES"] == "SPX500" and m["MGC"] == "XAUUSD"
+assert parse_symbol_map("") == FTMO_SYMBOLS
+for bad in ("MNQ", "MNQ=", "ES=SPX500"):
+    try:
+        parse_symbol_map(bad)
+        raise AssertionError(bad)
+    except ValueError:
+        pass
+fake2 = FakeMT5()
+fake2.symbol_select = lambda s, on: s != "SPX500"
+ex2 = MT5Executor(INSTRUMENTS, m, mt5=fake2)
+assert fake2.init_kw == {} and ex2.missing == ["SPX500"]
+ex2.open_bracket(BracketRequest("MNQ", 1, 300, 40.0, 60.0, 24500.0))
+assert fake2.sent[-1]["symbol"] == "NDX100"
 print("MT5 executor passed")
 
 

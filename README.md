@@ -45,7 +45,7 @@ Environment variables (set them in your shell or Windows settings — never comm
 |---|---|
 | `DATABENTO_API_KEY` | anything that downloads market data (research, scoring, live feeds) |
 | `TV_WEBHOOK_SECRET` | the TradingView webhook (the launcher creates one if missing) |
-| `FTMO_LOGIN`, `FTMO_PASSWORD`, `FTMO_SERVER` | `--execute ftmo` |
+| `FTMO_LOGIN`, `FTMO_PASSWORD`, `FTMO_SERVER` | `--execute ftmo` (optional: without them it uses the logged-in MT5 terminal) |
 
 Data files (`*.dbn`, `*.csv`), `calibration/`, `logs/` and video transcripts are git-ignored.
 Databento data is licensed — don't commit or redistribute it.
@@ -72,6 +72,11 @@ Databento data is licensed — don't commit or redistribute it.
 5. Decide after ~30 trades. If it holds up, move to the FTMO Free Trial:
    `start_bot.bat -Execute ftmo -AccountSize 100000 -Sessions ny_rth -News "07:30:3"`
    (install `MetaTrader5`, set the FTMO env vars, check FTMO's symbol names in MT5).
+   **Other MT5 prop firms (e.g. FundedNext):** log in to the firm's MT5 terminal yourself,
+   switch on Algo Trading, run `py mt5_check.py` (read-only: account, algo-trading status,
+   the firm's symbol names and a sample $300 sizing), then
+   `start_bot.bat -Execute mt5 -AccountSize <size> -Mt5Symbols "MNQ=<name>" -DailyLossPct <firm %> -TotalLossPct <firm %> -Sessions ny_rth`.
+   No password is given to the bot; it trades whatever account the terminal is logged into.
 
 Notes: the free quick-tunnel URL changes when the tunnel restarts — update the alert
 (a named Cloudflare tunnel gives a permanent URL). The Pine script mirrors the tested Python

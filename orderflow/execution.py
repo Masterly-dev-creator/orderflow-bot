@@ -150,8 +150,10 @@ class MT5Executor:
         kw = {k: v for k, v in (("login", login), ("password", password), ("server", server)) if v}
         if not mt5.initialize(**kw):
             raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
-        for s in self.symbols.values():
-            mt5.symbol_select(s, True)
+        self.missing = [s for s in self.symbols.values() if not mt5.symbol_select(s, True)]
+        if self.missing:
+            print(f"MT5: symbols not found on this server: {', '.join(self.missing)} "
+                  f"-- alerts for them will be rejected (python mt5_check.py lists the names)")
 
     def account(self) -> tuple[float, float]:
         a = self.mt5.account_info()

@@ -5,6 +5,9 @@ into the TradingView alert.
 
   .\start_bot.bat                                  (dry run, $100k limits)
   powershell -File start_bot.ps1 -Execute ftmo -AccountSize 100000 -News "07:30:3"
+  start_bot.bat -Execute mt5 -AccountSize 100000 -Mt5Symbols "MNQ=NDX100" -DailyLossPct 5 -TotalLossPct 10
+                                                   (any MT5 prop firm / broker, e.g. FundedNext:
+                                                    uses the logged-in terminal, no password here)
   powershell -File start_bot.ps1 -NoTunnel         (local only, for testing)
   start_bot.bat -Sessions ny_rth                   (only accept alerts 08:30-15:00 CT)
 
@@ -19,11 +22,14 @@ with your own domain gives a permanent URL).
 Logs: logs\webhook.log, logs\tunnel.log, logs\webhook_url.txt. Ctrl+C stops everything.
 #>
 param(
-    [ValidateSet("dryrun", "ftmo", "ibkr")] [string]$Execute = "dryrun",
+    [ValidateSet("dryrun", "ftmo", "mt5", "ibkr")] [string]$Execute = "dryrun",
     [double]$AccountSize = 100000,
     [int]$Port = 8080,
     [string[]]$News = @(),
     [string]$Sessions = "",          # e.g. "ny_rth" or "london,newyork" (empty = accept all)
+    [string]$Mt5Symbols = "",        # e.g. "MNQ=NDX100" (py mt5_check.py lists the names)
+    [double]$DailyLossPct = 5,
+    [double]$TotalLossPct = 10,
     [switch]$NoTunnel
 )
 $ErrorActionPreference = "Stop"
@@ -55,6 +61,8 @@ if (-not $NoTunnel -and -not $cloudflared) {
 $botArgs = @("-u", "run_webhook.py", "--execute", $Execute, "--account-size", "$AccountSize", "--port", "$Port")
 foreach ($n in $News) { $botArgs += @("--news", $n) }
 if ($Sessions) { $botArgs += @("--sessions", $Sessions) }
+if ($Mt5Symbols) { $botArgs += @("--mt5-symbols", $Mt5Symbols) }
+$botArgs += @("--daily-loss-pct", "$DailyLossPct", "--total-loss-pct", "$TotalLossPct")
 
 function Start-Bot {
     Start-Process -FilePath "py" -ArgumentList $botArgs -NoNewWindow -PassThru `

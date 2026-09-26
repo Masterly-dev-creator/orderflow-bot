@@ -3,6 +3,7 @@
   set TV_WEBHOOK_SECRET=<long random string>
   python run_webhook.py --execute dryrun --account-size 100000
   python run_webhook.py --execute ftmo --account-size 100000 --news 07:30:3
+  python run_webhook.py --execute mt5 --account-size 100000 --mt5-symbols MNQ=NDX100
   python run_webhook.py --execute ibkr --account-size 25000 --ibkr-port 7497
   python run_webhook.py --execute dryrun --account-size 100000 --sessions ny_rth
   python run_webhook.py ... --sessions london,newyork      (his LuxAlgo windows)
@@ -12,25 +13,41 @@ Then expose the port publicly (TradingView only posts to ports 80/443), e.g.
 and use  https://<tunnel-host>/tv  as the alert's webhook URL. Alert message
 format: see orderflow/webhook.py. Every alert is journaled to --journal.
 
-dryrun sends nothing anywhere; ftmo / ibkr place REAL orders (use the FTMO
-Free Trial / IBKR paper account first). FTMO credentials come from env
-FTMO_LOGIN / FTMO_PASSWORD / FTMO_SERVER.
+dryrun sends nothing anywhere; ftmo / mt5 / ibkr place REAL orders (use a
+free trial / paper account first). ftmo: credentials from env FTMO_LOGIN /
+FTMO_PASSWORD / FTMO_SERVER, or the logged-in terminal if unset. mt5: any MT5
+broker or prop firm (e.g. FundedNext) -- uses whatever account the running
+MT5 terminal is logged into, no credentials here; set --mt5-symbols to the
+firm's names (python mt5_check.py lists them).
 """
 import argparse
 import os
 import secrets
 
 from orderflow.config import INSTRUMENTS
-from orderflow.execution import DryRunExecutor, IBKRExecutor, MT5Executor
+from orderflow.execution import FTMO_SYMBOLS, DryRunExecutor, IBKRExecutor, MT5Executor
 from orderflow.guard import AccountGuard, GuardConfig
 from orderflow.live_exec import ExecutionWorker
 from orderflow.risk import DEFAULT_RISK_USD
 from orderflow.webhook import Journal, SessionFilter, WebhookService, make_server, make_worker_submit
 
 
+def parse_symbol_map(text: str) -> dict[str, str]:
+    """'MNQ=NDX100,MES=SPX500' -> FTMO_SYMBOLS with those entries replaced."""
+    out = dict(FTMO_SYMBOLS)
+    for item in filter(None, (t.strip() for t in text.split(","))):
+        key, sep, name = item.partition("=")
+        key, name = key.strip().upper(), name.strip()
+        if not sep or not name or key not in FTMO_SYMBOLS:
+            raise ValueError(f"bad --mt5-symbols entry {item!r} (want e.g. MNQ=NDX100; "
+                             f"keys: {', '.join(FTMO_SYMBOLS)})")
+        out[key] = name
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--execute", choices=("dryrun", "ftmo", "ibkr"), default="dryrun")
+    ap.add_argument("--execute", choices=("dryrun", "ftmo", "mt5", "ibkr"), default="dryrun")
     ap.add_argument("--account-size", type=float, required=True)
     ap.add_argument("--risk-usd", type=float, default=DEFAULT_RISK_USD)
     ap.add_argument("--default-target-r", type=float, default=2.0)
@@ -38,6 +55,8 @@ def main() -> None:
     ap.add_argument("--total-loss-pct", type=float, default=10.0)
     ap.add_argument("--news", action="append", default=[], help="blackout 'HH:MM[:min]' CT, repeatable")
     ap.add_argument("--no-weekend-flat", action="store_true")
+    ap.add_argument("--mt5-symbols", default="",
+                    help="MT5 symbol names, e.g. 'MNQ=NDX100,MES=SPX500' (default: FTMO names)")
     ap.add_argument("--ibkr-port", type=int, default=7497)
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 only if your tunnel needs it")
     ap.add_argument("--port", type=int, default=8080)
@@ -51,6 +70,7 @@ def main() -> None:
     args = ap.parse_args()
     try:
         sessions = SessionFilter(args.sessions.split(",")) if args.sessions else None
+        mt5_symbols = parse_symbol_map(args.mt5_symbols)
     except ValueError as e:
         ap.error(str(e))
 
@@ -67,8 +87,11 @@ def main() -> None:
     elif args.execute == "ftmo":
         def make():
             login = os.environ.get("FTMO_LOGIN")
-            return MT5Executor(INSTRUMENTS, login=int(login) if login else None,
+            return MT5Executor(INSTRUMENTS, mt5_symbols, login=int(login) if login else None,
                                password=os.environ.get("FTMO_PASSWORD"), server=os.environ.get("FTMO_SERVER"))
+    elif args.execute == "mt5":
+        def make():
+            return MT5Executor(INSTRUMENTS, mt5_symbols)
     else:
         def make():
             return IBKRExecutor(INSTRUMENTS, port=args.ibkr_port)
