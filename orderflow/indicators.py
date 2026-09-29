@@ -81,3 +81,56 @@ class AnchoredVWAP:
                 self._pv += tick * bar.tick_size * lv.total
                 self._v += lv.total
         self.vwap = self._pv / self._v if self._v else None
+
+
+def resample(bars, minutes: int):
+    """1-min (ts_ns, o, h, l, c[, v]) -> `minutes` bars, keyed by bar open time."""
+    step, out = minutes * 60 * 10**9, {}
+    for b in bars:
+        ts, o, h, l, c = b[:5]
+        k = ts - ts % step
+        x = out.get(k)
+        if x is None:
+            out[k] = [k, o, h, l, c]
+        else:
+            x[2], x[3], x[4] = max(x[2], h), min(x[3], l), c
+    return [tuple(v) for _, v in sorted(out.items())]
+
+
+def adx(bars, n: int = 14) -> list:
+    """Wilder ADX(n) per bar (None until ready). Same formula as the research
+    check that found the ADX effect (research_l2_2025.py)."""
+    out, tr, pdm, mdm = [None], [], [], []
+    for i in range(1, len(bars)):
+        h, l, pc, ph, pl = bars[i][2], bars[i][3], bars[i - 1][4], bars[i - 1][2], bars[i - 1][3]
+        tr.append(max(h - l, abs(h - pc), abs(l - pc)))
+        up, dn = h - ph, pl - l
+        pdm.append(up if up > dn and up > 0 else 0.0)
+        mdm.append(dn if dn > up and dn > 0 else 0.0)
+        out.append(None)
+    atr, dxs, a = None, [], None
+    for i in range(len(tr)):
+        if i < n - 1:
+            continue
+        if atr is None:
+            atr, sp, sm = sum(tr[:n]), sum(pdm[:n]), sum(mdm[:n])
+        else:
+            atr, sp, sm = atr - atr / n + tr[i], sp - sp / n + pdm[i], sm - sm / n + mdm[i]
+        p, m = (100 * sp / atr, 100 * sm / atr) if atr else (0.0, 0.0)
+        dx = 100 * abs(p - m) / (p + m) if p + m else 0.0
+        dxs.append(dx)
+        if len(dxs) == n:
+            a = sum(dxs) / n
+        elif len(dxs) > n:
+            a = (a * (n - 1) + dx) / n
+        out[i + 1] = a
+    return out
+
+
+def adx_before(bars_1m, ts_ns: int, minutes: int = 5, n: int = 14):
+    """ADX of the last COMPLETED `minutes` bar that closed at or before ts_ns."""
+    b = resample(bars_1m, minutes)
+    a = adx(b, n)
+    step = minutes * 60 * 10**9
+    idx = [i for i, x in enumerate(b) if x[0] + step <= ts_ns]
+    return a[idx[-1]] if idx else None

@@ -45,3 +45,19 @@ assert feed.server_dt(date(2026, 9, 28), "08:30") == datetime(2026, 9, 28, 16, 3
 srv = int(datetime(2026, 12, 7, 16, 30, tzinfo=timezone.utc).timestamp())
 assert feed.to_real_ns(srv) == int(datetime(2026, 12, 7, 14, 30, tzinfo=timezone.utc).timestamp()) * NS
 print("ALL L2 TESTS PASSED - levels, engine state rules, MT5 server clock (summer + winter)")
+
+# ---------------------------------------------------------------- ADX (logged with live signals)
+import random as _r
+from orderflow.indicators import adx, adx_before, resample
+import research_l2_2025 as _ref
+_r.seed(1)
+px, bars1 = 100.0, []
+for i in range(600):
+    o = px; px += _r.gauss(0, 1); h = max(o, px) + abs(_r.gauss(0, .5)); l = min(o, px) - abs(_r.gauss(0, .5))
+    bars1.append((i * 60 * NS, o, h, l, px, 1.0))
+b5 = resample(bars1, 5)
+assert len(b5) == 120 and b5[1][0] == 5 * 60 * NS and b5[0][2] == max(b[2] for b in bars1[:5])
+assert adx(b5) == _ref.adx(b5)                                   # same formula as the research test
+t = b5[50][0] + 5 * 60 * NS                                      # the moment bar 50 closes
+assert adx_before(bars1, t) == adx(b5)[50] and adx_before(bars1, t - 1) == adx(b5)[49]
+print("ADX passed - identical to research, completed-bar lookup")

@@ -60,6 +60,17 @@ class MT5Bars:
             out = out[:-1]
         return out
 
+    def m1_last(self, count: int = 700) -> list[tuple]:
+        """The last `count` CLOSED 1-min bars (any session), oldest first."""
+        r = self.mt5.copy_rates_from_pos(self.symbol, self.mt5.TIMEFRAME_M1, 0, count + 1)
+        if r is None or len(r) == 0:
+            return []
+        out = [(self.to_real_ns(int(x["time"])), float(x["open"]), float(x["high"]), float(x["low"]),
+                float(x["close"]), float(x["tick_volume"])) for x in r]
+        if out and out[-1][0] + 60 * NS > time.time_ns():
+            out = out[:-1]
+        return out
+
     def daily_before(self, d: date, n: int = 300) -> list[tuple]:
         """D1 bars (ts_ns, o, h, l, c) whose server day is before d. A server
         day starts 17:00 New York = the CME session, so these are session bars."""

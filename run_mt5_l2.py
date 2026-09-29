@@ -30,6 +30,7 @@ from orderflow.config import INSTRUMENTS
 from orderflow.core import CT, NS
 from orderflow.execution import FTMO_SYMBOLS, BracketRequest, DryRunExecutor, MT5Executor
 from orderflow.guard import AccountGuard, GuardConfig
+from orderflow.indicators import adx_before
 from orderflow.l2 import L2Engine, Levels, previous_week
 from orderflow.live_exec import ExecutionWorker
 from orderflow.mt5_feed import MT5Bars
@@ -158,14 +159,19 @@ def main() -> None:
                         continue
                     common = dict(side=_side(sig), price=sig.close, stop=round(sig.stop, 2),
                                   target=round(sig.target, 2), extreme=sig.extreme)
+                    try:                                         # logged only; L2 is NOT filtered on it
+                        a = adx_before(feed.m1_last(700), ts + 60 * NS)
+                        adx_note = f"ADX5={a:.1f}" if a is not None else "ADX5=n/a"
+                    except Exception as e:                       # never let logging block a trade
+                        adx_note = f"ADX5=error {e!r}"[:60]
                     if not live:
-                        journal.write(ts, "catch-up", detail="signal before start, not traded", **common)
+                        journal.write(ts, "catch-up", detail=f"signal before start, not traded; {adx_note}", **common)
                         continue
                     late_s = (time.time_ns() - (ts + 60 * NS)) / NS
                     if late_s > STALE_S:                     # e.g. the process was paused
-                        journal.write(ts, "stale", detail=f"signal {late_s:.0f}s old, not traded", **common)
+                        journal.write(ts, "stale", detail=f"signal {late_s:.0f}s old, not traded; {adx_note}", **common)
                         continue
-                    journal.write(ts, "signal", **common)
+                    journal.write(ts, "signal", detail=adx_note, **common)
                     req = BracketRequest(KEY, sig.direction, args.risk_usd, abs(sig.close - sig.stop),
                                          abs(sig.target - sig.close), sig.close, "L2 mt5")
                     worker.handle("signal", req, time.time_ns())
