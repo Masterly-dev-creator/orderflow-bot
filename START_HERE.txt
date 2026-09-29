@@ -1,59 +1,41 @@
-ORDERFLOW BOT - FORWARD PAPER TEST OF L2 (dry run: nothing is sent to a broker)
-===============================================================================
+ORDERFLOW BOT - L2 ON THE FTMO $25k TRIAL (REAL orders on that account)
+=====================================================================
 
-ONE-TIME SETUP IN TRADINGVIEW  (needs a TradingView plan that allows webhook alerts)
------------------------------------------------------------------------------------
-1. Start the bot first (step A below) so you have the secret and the webhook URL.
-2. Open a 1-MINUTE chart of MNQ (CME micro Nasdaq, e.g. MNQ1!).
-3. Pine Editor (bottom of the screen) -> open a new blank script -> delete everything ->
-   paste the whole content of:
-       C:\Users\IAN\orderflow-bot\tradingview\l2_band_reversal.pine
-   -> Save -> "Add to chart".
-4. Click the gear icon on the script -> Inputs -> "Webhook secret (TV_WEBHOOK_SECRET)" ->
-   paste the secret the bot window printed. (It is also saved in
-   C:\Users\IAN\.orderflow_webhook_secret - open it with Notepad.) Leave the rest as is.
-5. Create an alert (clock icon or Alt+A):
-     Condition:     L2 band reversal (webhook)  ->  "Any alert() function call"
-     Expiration:    open-ended (or the longest your plan allows)
-     Notifications: tick "Webhook URL" and paste the URL the bot window printed
-                    (it is already on the clipboard: Ctrl+V)
-   -> Create.
+HOW IT WORKS
+------------
+The bot reads live 1-minute US100.cash bars from your FTMO MetaTrader 5 and runs L2 (the band-reversal
+rule) itself. No TradingView, no webhook, no tunnel.
+  - signals only 09:00-14:30 Chicago time; any open trade is closed at 14:55
+  - $175 risk per trade, stop and target attached to every order, max 3 trades a day
+  - guard: stops trading at 80% of FTMO's 5% daily / 10% total loss limits
+  - expect roughly one trade a week (some weeks none)
 
-EVERY TRADING DAY
------------------
-A. Double-click "Start orderflow bot (NY)" on the desktop
-   (same as start_bot_ny.bat in C:\Users\IAN\orderflow-bot).
-   It prints the secret and the TradingView webhook URL, beeps, and copies the URL.
-B. If the URL is DIFFERENT from the one in your TradingView alert, edit the alert and
-   paste the new one. (The free tunnel gives a new URL every time the bot starts or the
-   tunnel restarts; the latest is always in logs\webhook_url.txt.)
-C. Keep the window open from before 08:30 until after 15:00 Chicago time
-   (New York session). Alerts outside that window are logged but ignored.
-   Close the window (or Ctrl+C) to stop.
+IT STARTS BY ITSELF
+-------------------
+At Windows login the Startup folder opens FTMO MetaTrader 5 and then the bot ("Orderflow bot (FTMO)").
+You can also double-click start_bot_ftmo.bat in C:\Users\IAN\orderflow-bot.
+Keep it running on trading days:
+  - FTMO MT5 open, logged in, "Algo Trading" green
+  - the bot window open (closing it stops the bot; it restarts itself if it crashes)
+  - the PC must NOT sleep (Settings > System > Power > "When plugged in ... sleep: Never")
 
-EVERY WEEK
-----------
-D. Double-click "Score orderflow bot" on the desktop (score_journal.bat).
-   It shows trades, win %, average R, net $ and max drawdown.
-   Alerts from the last day or so show as "pending" until Databento has the bars.
+WHERE TO LOOK
+-------------
+  logs\mt5_l2.log                 what the bot did (connection, key levels, orders)
+  calibration\mt5_l2_journal.csv  every signal, fill, exit, skip (opens in Excel)
+  MT5 "Trade" / "History" tabs    the actual orders (comment "L2 mt5", magic 770077)
 
-FIRST TWO WEEKS
----------------
-E. The Pine script has not been checked inside TradingView yet. Compare the labels on
-   the chart with the journal (calibration\webhook_journal.csv, opens in Excel):
-   every chart signal should show up there as "accepted".
+CHECKS
+------
+  py mt5_check.py --path "C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe"
+      read-only: account, Algo Trading allowed, symbols, sizing
+  py mt5_test_order.py --path "..." --confirm
+      one 0.01-lot round trip (~$0.40 risk) to prove orders work
 
 DECISION
 --------
-F. After about 30 trades: if the average R is still clearly positive, move to the
-   FTMO Free Trial (see README.md, "Forward testing L2", step 5). If not, stop -
-   the 2023 test already failed the bar, so this is the last check.
+This is L2 on the broker's CFD feed; about half its signals match the tested MNQ futures version
+(research_l2_mt5_compare.py). Judge it on its own journal after ~30 trades, not on a few.
 
-WHERE THINGS ARE
-----------------
-  logs\webhook.log            what the receiver did (orders it would have placed)
-  logs\webhook.err.log        errors, if the receiver keeps restarting
-  logs\tunnel.log             Cloudflare tunnel output
-  logs\webhook_url.txt        the current webhook URL
-  calibration\webhook_journal.csv   every alert received, accepted or rejected + why
-  calibration\webhook_scored.csv    the weekly scoring, trade by trade
+(The old TradingView route is start_bot_ftmo_tradingview.bat - needs a paid TradingView plan with
+ webhooks and real-time CME data.)
