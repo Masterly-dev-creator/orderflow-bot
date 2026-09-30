@@ -202,6 +202,18 @@ class MT5Executor:
                                  f"{getattr(r, 'retcode', None)} {getattr(r, 'comment', mt5.last_error())}")
         return BracketResult(True, lots, r.price or price, sl, tp, str(r.order))
 
+    def position_pnl(self, position_id: str) -> float | None:
+        """Net result (profit + commission + swap + fee) of all deals of one position --
+        this bot's own trade only, even when other bots trade the same account.
+        None if MT5 has no deals for it (yet)."""
+        try:
+            deals = self.mt5.history_deals_get(position=int(position_id))
+        except Exception:
+            return None
+        if not deals:
+            return None
+        return sum(d.profit + d.commission + d.swap + getattr(d, "fee", 0.0) for d in deals)
+
     def flatten(self, symbol: str) -> None:
         mt5 = self.mt5
         sym = self.symbols[symbol]

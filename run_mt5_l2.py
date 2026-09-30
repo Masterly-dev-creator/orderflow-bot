@@ -134,7 +134,10 @@ def main() -> None:
             if half:
                 print(f"{day} is an NYSE early-close day: L2 does not trade today", flush=True)
         if now.weekday() < 5 and "08:31" <= hm < "15:00" and not half:
-            if eng is None:
+            clock_err = feed.sync_clock() if eng is None else ""
+            if clock_err:
+                print(f"{hm} {clock_err}", flush=True)       # retried every minute; no trading until it passes
+            elif eng is None:
                 lv = build_levels(feed, day)
                 if lv is None:
                     print(f"{hm} waiting: not enough MT5 history for key levels yet")

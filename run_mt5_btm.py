@@ -150,7 +150,10 @@ def main() -> None:
         if live:
             worker.handle("tick", None, time.time_ns())      # guard flatten rules, broker-side closes
         if now.weekday() < 5 and "08:31" <= hm < "15:10" and not closed:
-            if sig is None:
+            clock_err = feed.sync_clock() if sig is None else ""
+            if clock_err:
+                print(f"{hm} {clock_err}", flush=True)       # retried every minute; no decisions until it passes
+            elif sig is None:
                 hist, pc = history(feed, day)
                 sig = btm.sigma(hist) if hist else None
                 half_day = early_close(day)
@@ -163,7 +166,14 @@ def main() -> None:
                           f"+/-{100 * sig[29]:.2f}%, at 15:00 ET +/-{100 * sig[389]:.2f}%", flush=True)
             if sig is not None:
                 open_ns = int(datetime(day.year, day.month, day.day, 8, 30, tzinfo=CT).timestamp()) * NS
-                x = btm.minute_arrays(feed.m1(day), open_ns)
+                bars_today = feed.m1(day)
+                x = btm.minute_arrays(bars_today, open_ns)
+                if live and bars_today and hm < "15:00" and ex.position(KEY) != 0:
+                    feed_age = (time.time_ns() - (bars_today[-1][0] + 60 * NS)) / NS
+                    if feed_age > 180:                         # data silently stopped while holding: get out
+                        worker.handle("flatten", KEY, time.time_ns())
+                        j.write(now.replace(tzinfo=None), "LIVE", "flat", bars_today[-1][4],
+                                f"STALE FEED: newest bar {feed_age:.0f}s old -- flattened")
                 if x:
                     o, closes, vwap = x
                     late = started > datetime(day.year, day.month, day.day, 8, 31, tzinfo=CT)

@@ -3,47 +3,82 @@ in the same shape research_nso / orderflow.l2 use: (ts_ns, o, h, l, c, v)
 with ts = bar OPEN time in real UTC nanoseconds, v = tick volume (CFDs
 have no traded volume).
 
-Server clock: FTMO (like most MT5 brokers) runs New York time + 7 h, so the
-server's wall clock is always Chicago time + 8 h, across US DST changes.
-MT5 returns server wall-clock seconds as if they were UTC; `to_real_ns`
-converts them. `server_minus_ct` is checked against the live tick at start.
+Server clock: MT5 returns server wall-clock seconds as if they were UTC;
+`to_real_ns` converts them. FTMO-style servers run UTC+2 / UTC+3, but brokers
+differ on WHEN they switch:
+  rule "us"  switches with US DST -> always Chicago + 8 h (the assumption so far)
+  rule "eu"  switches with EU DST (EET/EEST) -> Chicago + 7 h for ~1 week in
+             late Oct / early Nov and ~2-3 weeks in March
+The two rules agree most of the year, so `sync_clock()` (run at every session
+start) measures the live tick and picks the rule that matches; each bar is then
+converted with the offset in force at its own time, so history spanning a
+switch stays correct. If neither rule matches, `sync_clock` says so and the
+bots do not trade.
 """
 from __future__ import annotations
 
 import time
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from orderflow.core import CT, NS
 
-SERVER_MINUS_CT_H = 8
+SERVER_MINUS_CT_H = 8                    # rule "us"
+EU_SERVER_TZ = ZoneInfo("Europe/Athens")  # EET/EEST = UTC+2/+3 on EU DST dates (rule "eu")
 
 
 class MT5Bars:
-    def __init__(self, mt5, symbol: str, server_minus_ct_h: int = SERVER_MINUS_CT_H) -> None:
-        self.mt5, self.symbol, self.off = mt5, symbol, server_minus_ct_h
+    def __init__(self, mt5, symbol: str, server_minus_ct_h: int = SERVER_MINUS_CT_H, rule: str = "us") -> None:
+        self.mt5, self.symbol, self.off, self.rule = mt5, symbol, server_minus_ct_h, rule
         mt5.symbol_select(symbol, True)
 
     # -- clock -----------------------------------------------------------
+    def server_utc_offset(self, utc: datetime, rule: str | None = None) -> timedelta:
+        """Server wall clock minus real UTC at real time `utc` (tz-aware)."""
+        if (rule or self.rule) == "eu":
+            return utc.astimezone(EU_SERVER_TZ).utcoffset()
+        return utc.astimezone(CT).utcoffset() + timedelta(hours=self.off)
+
+    def sync_clock(self, max_tick_age_s: float = 600) -> str:
+        """Pick the clock rule from the live tick. '' if a rule matches (switching rule if
+        needed); otherwise a reason not to trade (stale tick / unknown server clock)."""
+        tick = self.mt5.symbol_info_tick(self.symbol)
+        if tick is None or not tick.time:
+            return "no tick: cannot check the server clock"
+        now = datetime.now(timezone.utc)
+        measured = tick.time - now.timestamp()                  # server offset minus tick age
+        matches = [r for r in ("us", "eu")
+                   if -60 <= self.server_utc_offset(now, r).total_seconds() - measured <= max_tick_age_s]
+        if not matches:
+            return (f"server clock is UTC{measured / 3600:+.2f} h (tick age unknown): matches neither the US "
+                    f"nor the EU DST rule -- not trading")
+        if self.rule not in matches:
+            self.rule = matches[0]
+            print(f"MT5 clock: server follows the {self.rule.upper()} DST rule "
+                  f"(now Chicago +{(self.server_utc_offset(now) - now.astimezone(CT).utcoffset()) / timedelta(hours=1):.0f} h)",
+                  flush=True)
+        return ""
+
     def check_clock(self) -> str:
-        """'' if the latest tick, read with the CT+offset rule, is within 10 minutes
-        of now; otherwise a warning (market closed, or a different server clock)."""
+        """'' if the latest tick, read with the current rule, is within 10 minutes of now."""
         tick = self.mt5.symbol_info_tick(self.symbol)
         if tick is None:
             return "no tick"
-        tick_ct = datetime.fromtimestamp(tick.time, timezone.utc).replace(tzinfo=None) - timedelta(hours=self.off)
-        lag = (datetime.now(CT).replace(tzinfo=None) - tick_ct).total_seconds()
+        lag = (time.time_ns() - self.to_real_ns(int(tick.time))) / NS
         if -120 <= lag <= 600:
             return ""
-        return f"latest tick is {lag / 60:+.0f} min from now under the CT+{self.off}h rule (market closed or clock differs)"
+        return f"latest tick is {lag / 60:+.0f} min from now under the {self.rule.upper()} clock rule (market closed or clock differs)"
 
     def to_real_ns(self, server_s: int) -> int:
-        ct_wall = datetime.fromtimestamp(server_s, timezone.utc).replace(tzinfo=None) - timedelta(hours=self.off)
-        return int(ct_wall.replace(tzinfo=CT).timestamp()) * NS
+        wall = datetime.fromtimestamp(server_s, timezone.utc)   # server wall clock, labelled UTC
+        guess = wall - timedelta(hours=3)                       # close enough to pick the offset in force
+        return int((wall - self.server_utc_offset(guess)).timestamp()) * NS
 
     def server_dt(self, d: date, hm: str) -> datetime:
         """Server wall-clock datetime (tz=UTC, as MT5 expects) for CT day d at HH:MM."""
         h, m = map(int, hm.split(":"))
-        return datetime(d.year, d.month, d.day, h, m, tzinfo=timezone.utc) + timedelta(hours=self.off)
+        real = datetime(d.year, d.month, d.day, h, m, tzinfo=CT).astimezone(timezone.utc)
+        return real + self.server_utc_offset(real)
 
     # -- bars --------------------------------------------------------------
     def m1(self, d: date, a: str = "08:30", b: str = "15:00", closed_only: bool = True) -> list[tuple]:

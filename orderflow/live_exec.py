@@ -29,6 +29,7 @@ class ExecutionWorker:
         self.log = log
         self.q: queue.Queue = queue.Queue()
         self.open_balance: dict[str, float] = {}     # symbol -> balance when opened
+        self.open_ids: dict[str, str] = {}           # symbol -> broker order / position id
         self.ready = threading.Event()
         self.error: BaseException | None = None
         self.thread = threading.Thread(target=self._run, daemon=True, name="execution")
@@ -89,6 +90,12 @@ class ExecutionWorker:
         for sym in list(self.open_balance):
             if ex.position(sym) == 0:
                 pnl = balance - self.open_balance.pop(sym)
+                pid = self.open_ids.pop(sym, None)
+                own = getattr(ex, "position_pnl", None)
+                if own and pid:                                # MT5: this bot's deals only -- another bot's
+                    exact = own(pid)                           # trades on the same account must not count
+                    if exact is not None:
+                        pnl = exact
                 g.on_close(pnl)
                 self.log(f"[exec] {sym} closed at broker, realized {pnl:+,.2f}; "
                          f"loss streak {g.consecutive_losses}")
@@ -112,5 +119,6 @@ class ExecutionWorker:
             return
         g.on_open(ts, balance)
         self.open_balance[req.symbol] = balance
+        self.open_ids[req.symbol] = r.order_id
         self.log(f"[exec] {req.symbol} {'BUY' if req.direction > 0 else 'SELL'} {r.quantity:g} "
                  f"@ ~{r.entry:g}  SL {r.stop:g}  TP {r.target:g}  id {r.order_id}  [{req.tag}]")
