@@ -1,12 +1,24 @@
-"""Beat-the-Market momentum on MT5 US100.cash -- PAPER ONLY (incubation).
+"""Beat-the-Market momentum on MT5 US100.cash, alongside run_mt5_l2.py.
 
-Never sends an order: it reads MT5 1-min bars, makes the strategy's decisions
-at 10:00, 10:30 ... ET (the close of minutes 29, 59 ... from the 08:30 CT open),
-and journals them. At the close it journals the day's result, computed from
-the day's bars exactly as the backtest does (orderflow/btm.py), net of the
-CFD spread. Runs alongside run_mt5_l2.py.
+Reads MT5 1-min bars, makes the strategy's decisions at 10:00, 10:30 ... ET
+(the close of minutes 29, 59 ... from the 08:30 CT open) and journals them;
+at the close it journals the day's result computed from the bars exactly as
+the backtest does (orderflow/btm.py), net of the CFD spread.
 
-  py run_mt5_btm.py
+  py run_mt5_btm.py                          paper: journal only, no orders
+  py run_mt5_btm.py --execute mt5 --lots 0.4 REAL orders on the logged-in account
+
+Live (--execute mt5), MOMENTUM PART ONLY (the gap trade stays paper):
+  * at each check the target position (long / short / flat) is compared with
+    the account's ACTUAL BTM position (magic 770078, separate from L2's 770077)
+    and reconciled: flatten, then open -- so a restart mid-trade is safe
+  * fixed size (--lots), an emergency stop --stop-pct away (the strategy
+    itself has no stop; this only protects against a dead PC / connection),
+    a far target; flat at the close
+  * only checks that happen after the process started, and not more than
+    120 s late, are traded
+  * AccountGuard: FTMO 5% daily / 10% total limits shared with L2 (account
+    equity), no per-day trade cap or loss-streak cooldown for BTM
 
 Journal: calibration/mt5_btm_journal.csv   Log: logs/mt5_btm.log
 """
@@ -20,11 +32,34 @@ import time
 from datetime import date, datetime, timedelta
 
 from orderflow import btm
+from orderflow.config import INSTRUMENTS
 from orderflow.core import CT, NS
+from orderflow.execution import BracketRequest
 from orderflow.mt5_feed import MT5Bars
 from run_mt5_l2 import _no_quickedit, _Tee
 
 SPREAD_PTS = 1.95                       # FTMO US100.cash typical spread; half is paid per side
+KEY = "MNQ"                             # internal instrument key, mapped to the MT5 symbol
+STALE_S = 120
+
+
+def reconcile(worker, ex, target: int, price: float, lots: float, stop_pct: float, ts: int) -> str:
+    """Bring the account's BTM position to `target` (+1 / -1 / 0). Returns what was done."""
+    pos = ex.position(KEY)
+    actual = (pos > 0) - (pos < 0)
+    if actual == target:
+        return ""
+    done = []
+    if actual != 0:
+        worker.handle("flatten", KEY, ts)
+        done.append("closed " + side_name(actual))
+    if target != 0:
+        stop_pts = round(price * stop_pct / 100, 2)
+        req = BracketRequest(KEY, target, lots * stop_pts * 1.001, stop_pts, 10 * stop_pts, price, "BTM mt5")
+        worker.handle("signal", req, ts)
+        done.append(("opened " + side_name(target)) if ex.position(KEY) != 0 else
+                    f"{side_name(target)} NOT opened (blocked or rejected, see log)")
+    return ", ".join(done)
 
 
 class Journal:
@@ -76,23 +111,43 @@ def main() -> None:
     ap.add_argument("--mt5-path", default=r"C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe")
     ap.add_argument("--journal", default="calibration/mt5_btm_journal.csv")
     ap.add_argument("--log", default="logs/mt5_btm.log")
+    ap.add_argument("--execute", choices=("paper", "mt5"), default="paper")
+    ap.add_argument("--lots", type=float, default=0.4)
+    ap.add_argument("--magic", type=int, default=770078)
+    ap.add_argument("--stop-pct", type=float, default=1.5, help="emergency stop distance, %% of price")
+    ap.add_argument("--account-size", type=float, default=25000)
     a = ap.parse_args()
     _no_quickedit()
     os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
     sys.stdout = _Tee(sys.stdout, open(a.log, "a", encoding="utf-8"))
-    print(f"\n=== BTM paper started {datetime.now(CT):%Y-%m-%d %H:%M:%S} CT ===")
+    live = a.execute == "mt5"
+    print(f"\n=== BTM {'LIVE' if live else 'paper'} started {datetime.now(CT):%Y-%m-%d %H:%M:%S} CT ===")
     import MetaTrader5 as mt5  # noqa: N813
     if not mt5.initialize(path=a.mt5_path):
         raise SystemExit(f"MT5 initialize failed: {mt5.last_error()}")
     feed = MT5Bars(mt5, a.symbol)
     j = Journal(a.journal)
-    print(f"BTM PAPER on MT5 {a.symbol} -- no orders are ever sent | journal {a.journal}", flush=True)
+    ex = worker = None
+    if live:
+        from orderflow.execution import MT5Executor
+        from orderflow.guard import AccountGuard, GuardConfig
+        from orderflow.live_exec import ExecutionWorker
+        ex = MT5Executor(INSTRUMENTS, {KEY: a.symbol}, path=a.mt5_path, magic=a.magic, mt5=mt5)
+        guard = AccountGuard(GuardConfig(a.account_size, 5.0, 10.0, max_trades_per_day=99, max_consecutive_losses=99))
+        worker = ExecutionWorker(lambda: ex, guard)          # used in THIS thread (MT5 is not thread-safe)
+        worker.ex = ex
+        print(f"BTM LIVE on MT5 {a.symbol}: {a.lots:g} lot, magic {a.magic}, emergency stop {a.stop_pct}% | "
+              f"current BTM position {ex.position(KEY):+g} | journal {a.journal}", flush=True)
+    else:
+        print(f"BTM PAPER on MT5 {a.symbol} -- no orders are ever sent | journal {a.journal}", flush=True)
     day, sig, pc, done_checks, pos, gap_done, closed, started = None, None, None, set(), 0, False, False, datetime.now(CT)
     while True:
         now = datetime.now(CT)
         hm = now.strftime("%H:%M")
         if now.date() != day:
             day, sig, pc, done_checks, pos, gap_done, closed = now.date(), None, None, set(), 0, False, False
+        if live:
+            worker.handle("tick", None, time.time_ns())      # guard flatten rules, broker-side closes
         if now.weekday() < 5 and "08:31" <= hm < "15:10" and not closed:
             if sig is None:
                 hist, pc = history(feed, day)
@@ -129,13 +184,32 @@ def main() -> None:
                             pos = s
                         elif m < btm.N_MIN - 1:
                             j.write(t, "check", side_name(s), closes[m], note)
+                        if live and m < btm.N_MIN - 1:
+                            tz = t.replace(tzinfo=CT)
+                            late_s = (datetime.now(CT) - tz).total_seconds()
+                            if tz < started:
+                                pass                               # replayed decision: not traded
+                            elif late_s > STALE_S:
+                                j.write(t, "LIVE stale", side_name(s), closes[m], f"check {late_s:.0f}s old, not traded")
+                            else:
+                                did = reconcile(worker, ex, s, closes[m], a.lots, a.stop_pct, time.time_ns())
+                                if did:
+                                    j.write(t, "LIVE", side_name(s), closes[m], did)
                     if len(closes) == btm.N_MIN:
+                        if live:
+                            did = reconcile(worker, ex, 0, closes[-1], a.lots, a.stop_pct, time.time_ns())
+                            if did:
+                                j.write(datetime(day.year, day.month, day.day, 15, 0), "LIVE", "flat", closes[-1],
+                                        did + " (close)")
                         if pos:
                             j.write(datetime(day.year, day.month, day.day, 15, 0), "exit", "flat", closes[-1], "close")
                         mom, gp = btm.day_result(o, pc, closes, vwap, sig, SPREAD_PTS / 2)
                         j.write(datetime(day.year, day.month, day.day, 15, 0), "day", "", "",
                                 f"momentum {100 * mom:+.3f}%  gap {100 * gp:+.3f}%  total {100 * (mom + gp):+.3f}% of 1x notional")
                         closed = True
+        if live and now.weekday() < 5 and hm >= "15:02" and ex.position(KEY) != 0:
+            worker.handle("flatten", KEY, time.time_ns())      # safety: never hold BTM past the close
+            j.write(now.replace(tzinfo=None), "LIVE", "flat", "", "safety flatten after 15:02")
         time.sleep(max(1.0, 62 - datetime.now(CT).second))
 
 
