@@ -34,6 +34,7 @@ from orderflow.indicators import adx_before
 from orderflow.l2 import L2Engine, Levels, previous_week
 from orderflow.live_exec import ExecutionWorker
 from orderflow.mt5_feed import MT5Bars
+from orderflow.us_calendar import early_close
 
 KEY = "MNQ"          # internal instrument key; mapped to the MT5 symbol
 FLAT_AT = "14:55"
@@ -129,7 +130,10 @@ def main() -> None:
         worker.handle("tick", None, time.time_ns())    # book broker-side closes; guard flatten rules
         if now.date() != day:
             day, eng, fed, virt, flattened = now.date(), None, 0, None, False
-        if now.weekday() < 5 and "08:31" <= hm < "15:00":
+            half = early_close(day)
+            if half:
+                print(f"{day} is an NYSE early-close day: L2 does not trade today", flush=True)
+        if now.weekday() < 5 and "08:31" <= hm < "15:00" and not half:
             if eng is None:
                 lv = build_levels(feed, day)
                 if lv is None:

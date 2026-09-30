@@ -36,21 +36,12 @@ from orderflow.config import INSTRUMENTS
 from orderflow.core import CT, NS
 from orderflow.execution import BracketRequest
 from orderflow.mt5_feed import MT5Bars
+from orderflow.us_calendar import early_close
 from run_mt5_l2 import _no_quickedit, _Tee
 
 SPREAD_PTS = 1.95                       # FTMO US100.cash typical spread; half is paid per side
 KEY = "MNQ"                             # internal instrument key, mapped to the MT5 symbol
 STALE_S = 120
-
-
-def early_close(d: date) -> bool:
-    """NYSE half day (the index markets shut ~12:00-12:15 CT): BTM does not trade live then --
-    the backtest never traded those days, and a close-time flatten would come after the close."""
-    try:
-        import exchange_calendars as xc
-        return any(x.date() == d for x in xc.get_calendar("XNYS").early_closes)
-    except Exception:                                  # package missing: fall back to known dates
-        return d.isoformat() in {"2026-11-27", "2026-12-24", "2027-11-26", "2027-12-24"}
 
 
 def reconcile(worker, ex, target: int, price: float, lots: float, stop_pct: float, ts: int) -> str:
