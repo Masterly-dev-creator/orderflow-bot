@@ -43,6 +43,16 @@ KEY = "MNQ"                             # internal instrument key, mapped to the
 STALE_S = 120
 
 
+def early_close(d: date) -> bool:
+    """NYSE half day (the index markets shut ~12:00-12:15 CT): BTM does not trade live then --
+    the backtest never traded those days, and a close-time flatten would come after the close."""
+    try:
+        import exchange_calendars as xc
+        return any(x.date() == d for x in xc.get_calendar("XNYS").early_closes)
+    except Exception:                                  # package missing: fall back to known dates
+        return d.isoformat() in {"2026-11-27", "2026-12-24", "2027-11-26", "2027-12-24"}
+
+
 def reconcile(worker, ex, target: int, price: float, lots: float, stop_pct: float, ts: int) -> str:
     """Bring the account's BTM position to `target` (+1 / -1 / 0). Returns what was done."""
     pos = ex.position(KEY)
@@ -152,6 +162,9 @@ def main() -> None:
             if sig is None:
                 hist, pc = history(feed, day)
                 sig = btm.sigma(hist) if hist else None
+                half_day = early_close(day)
+                if half_day:
+                    print(f"{hm} {day} is an NYSE early-close day: BTM journals only, no live trades today")
                 if sig is None:
                     print(f"{hm} waiting: fewer than 13 full days of 1-min history in MT5")
                 else:
@@ -184,7 +197,7 @@ def main() -> None:
                             pos = s
                         elif m < btm.N_MIN - 1:
                             j.write(t, "check", side_name(s), closes[m], note)
-                        if live and m < btm.N_MIN - 1:
+                        if live and m < btm.N_MIN - 1 and not half_day:
                             tz = t.replace(tzinfo=CT)
                             late_s = (datetime.now(CT) - tz).total_seconds()
                             if tz < started:
