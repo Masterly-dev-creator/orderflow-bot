@@ -6,5 +6,5 @@ rem Set ACCOUNT to the account size. Opens one window per bot; close both to sto
 rem Do NOT run this next to start_bot_ftmo.bat / start_btm_live.bat (those are the trial set-up).
 set ACCOUNT=25000
 cd /d "%~dp0"
-start "L2 funded" run_loop.bat run_mt5_l2.py --execute mt5 --mode funded --account-size %ACCOUNT% --daily-loss-pct 5 --total-loss-pct 10 --mt5-path "C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe" --symbol US100.cash
-start "BTM funded" run_loop.bat run_mt5_btm.py --execute mt5 --mode funded --account-size %ACCOUNT% --magic 770078 --stop-pct 1.5
+start "L2 funded" "%~dp0run_loop.bat" run_mt5_l2.py --execute mt5 --mode funded --account-size %ACCOUNT% --daily-loss-pct 5 --total-loss-pct 10 --mt5-path "C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe" --symbol US100.cash
+start "BTM funded" "%~dp0run_loop.bat" run_mt5_btm.py --execute mt5 --mode funded --account-size %ACCOUNT% --magic 770078 --stop-pct 1.5
