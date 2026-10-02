@@ -36,12 +36,20 @@ from orderflow.config import INSTRUMENTS
 from orderflow.core import CT, NS
 from orderflow.execution import BracketRequest
 from orderflow.mt5_feed import MT5Bars
+from orderflow.sizing import dd_factor, preset
 from orderflow.us_calendar import early_close
 from run_mt5_l2 import _no_quickedit, _Tee
 
 SPREAD_PTS = 1.95                       # FTMO US100.cash typical spread; half is paid per side
 KEY = "MNQ"                             # internal instrument key, mapped to the MT5 symbol
 STALE_S = 120
+
+
+def lots_now(a, ex) -> float:
+    """Configured lots, shrunk by drawdown scaling when enabled (min 0.01 lot)."""
+    if not a.dd_scale:
+        return a.lots
+    return max(0.01, round(a.lots * dd_factor(ex.account()[1], a.account_size), 2))
 
 
 def reconcile(worker, ex, target: int, price: float, lots: float, stop_pct: float, ts: int) -> str:
@@ -117,7 +125,13 @@ def main() -> None:
     ap.add_argument("--magic", type=int, default=770078)
     ap.add_argument("--stop-pct", type=float, default=1.5, help="emergency stop distance, %% of price")
     ap.add_argument("--account-size", type=float, default=25000)
+    ap.add_argument("--mode", choices=("trial", "challenge", "funded"), default=None,
+                    help="size preset (orderflow/sizing.py); overrides --lots")
+    ap.add_argument("--dd-scale", action="store_true", help="shrink lots as equity nears the 10%% total-loss floor")
     a = ap.parse_args()
+    if a.mode:
+        _, a.lots, dd = preset(a.mode, a.account_size)
+        a.dd_scale = a.dd_scale or dd
     _no_quickedit()
     os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
     sys.stdout = _Tee(sys.stdout, open(a.log, "a", encoding="utf-8"))
@@ -137,7 +151,8 @@ def main() -> None:
         guard = AccountGuard(GuardConfig(a.account_size, 5.0, 10.0, max_trades_per_day=99, max_consecutive_losses=99))
         worker = ExecutionWorker(lambda: ex, guard)          # used in THIS thread (MT5 is not thread-safe)
         worker.ex = ex
-        print(f"BTM LIVE on MT5 {a.symbol}: {a.lots:g} lot, magic {a.magic}, emergency stop {a.stop_pct}% | "
+        print(f"BTM LIVE on MT5 {a.symbol}: mode {a.mode or 'manual'}, {a.lots:g} lot"
+              f"{' (drawdown-scaled)' if a.dd_scale else ''}, magic {a.magic}, emergency stop {a.stop_pct}% | "
               f"current BTM position {ex.position(KEY):+g} | journal {a.journal}", flush=True)
     else:
         print(f"BTM PAPER on MT5 {a.symbol} -- no orders are ever sent | journal {a.journal}", flush=True)
@@ -206,7 +221,7 @@ def main() -> None:
                             elif late_s > STALE_S:
                                 j.write(t, "LIVE stale", side_name(s), closes[m], f"check {late_s:.0f}s old, not traded")
                             else:
-                                did = reconcile(worker, ex, s, closes[m], a.lots, a.stop_pct, time.time_ns())
+                                did = reconcile(worker, ex, s, closes[m], lots_now(a, ex), a.stop_pct, time.time_ns())
                                 if did:
                                     j.write(t, "LIVE", side_name(s), closes[m], did)
                     if len(closes) == btm.N_MIN:

@@ -34,6 +34,7 @@ from orderflow.indicators import adx_before
 from orderflow.l2 import L2Engine, Levels, previous_week
 from orderflow.live_exec import ExecutionWorker
 from orderflow.mt5_feed import MT5Bars
+from orderflow.sizing import dd_factor, preset
 from orderflow.us_calendar import early_close
 
 KEY = "MNQ"          # internal instrument key; mapped to the MT5 symbol
@@ -82,6 +83,9 @@ def main() -> None:
     ap.add_argument("--execute", choices=("dryrun", "mt5"), default="dryrun")
     ap.add_argument("--account-size", type=float, required=True)
     ap.add_argument("--risk-usd", type=float, default=175.0)
+    ap.add_argument("--mode", choices=("trial", "challenge", "funded"), default=None,
+                    help="size preset (orderflow/sizing.py); overrides --risk-usd")
+    ap.add_argument("--dd-scale", action="store_true", help="shrink risk as equity nears the total-loss floor")
     ap.add_argument("--daily-loss-pct", type=float, default=5.0)
     ap.add_argument("--total-loss-pct", type=float, default=10.0)
     ap.add_argument("--news", action="append", default=[], help="blackout 'HH:MM[:min]' CT, repeatable")
@@ -91,6 +95,9 @@ def main() -> None:
     ap.add_argument("--journal", default="calibration/mt5_l2_journal.csv")
     ap.add_argument("--log", default="logs/mt5_l2.log", help="also append everything printed here")
     args = ap.parse_args()
+    if args.mode:
+        args.risk_usd, _, dd = preset(args.mode, args.account_size)
+        args.dd_scale = args.dd_scale or dd
     _no_quickedit()
     if args.log:
         os.makedirs(os.path.dirname(args.log) or ".", exist_ok=True)
@@ -119,7 +126,8 @@ def main() -> None:
     worker = ExecutionWorker(lambda: ex, guard)        # used in THIS thread (MT5 is not thread-safe)
     worker.ex = ex
     journal = Journal(args.journal)
-    print(f"L2 on MT5 {args.symbol} | {args.execute} | ${args.risk_usd:.0f}/trade | limits "
+    print(f"L2 on MT5 {args.symbol} | {args.execute} | mode {args.mode or 'manual'} | ${args.risk_usd:.0f}/trade"
+          f"{' (drawdown-scaled)' if args.dd_scale else ''} | limits "
           f"{args.daily_loss_pct}%/{args.total_loss_pct}% of {args.account_size:,.0f} | journal {args.journal}", flush=True)
 
     day, eng, fed, virt, flattened = None, None, 0, None, False
@@ -179,7 +187,10 @@ def main() -> None:
                         journal.write(ts, "stale", detail=f"signal {late_s:.0f}s old, not traded; {adx_note}", **common)
                         continue
                     journal.write(ts, "signal", detail=adx_note, **common)
-                    req = BracketRequest(KEY, sig.direction, args.risk_usd, abs(sig.close - sig.stop),
+                    risk_now = args.risk_usd
+                    if args.dd_scale:
+                        risk_now *= dd_factor(ex.account()[1], args.account_size, args.total_loss_pct)
+                    req = BracketRequest(KEY, sig.direction, risk_now, abs(sig.close - sig.stop),
                                          abs(sig.target - sig.close), sig.close, "L2 mt5")
                     worker.handle("signal", req, time.time_ns())
                     if args.execute == "dryrun":

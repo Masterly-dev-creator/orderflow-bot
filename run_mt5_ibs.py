@@ -117,10 +117,14 @@ def main() -> None:
     info = mt5.symbol_info(SYMBOL)
     pos = open_position()
     print(f"IBS PAPER on {SYMBOL} | check daily at {RUN_AT} CT | open paper position: {pos}", flush=True)
-    done = None
+    done, beat = None, None
     while True:
         now = datetime.now(CT)
+        if now.minute == 0 and beat != now.hour:                 # hourly heartbeat: proves the loop is alive
+            beat = now.hour
+            print(f"{now:%Y-%m-%d %H:%M} alive", flush=True)
         if now.weekday() < 5 and now.strftime("%H:%M") >= RUN_AT and done != now.date() and now.strftime("%H:%M") < "16:00":
+            print(f"{now:%Y-%m-%d %H:%M} running the daily check...", flush=True)
             check(mt5, mt5.symbol_info(SYMBOL))
             done = now.date()
         time.sleep(20)
